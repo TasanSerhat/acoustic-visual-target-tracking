@@ -8,7 +8,9 @@ The system will use acoustic direction estimation to guide an active pan-tilt ca
 
 ## Current Status
 
-Initial repository setup and documentation. Application code and dependencies have not been added yet.
+The first visual subsystem supports person detection in local images and person tracking in prerecorded videos. It uses local YOLO11n weights and BoT-SORT, selects CUDA when available, and saves annotated media and runtime measurements.
+
+Physical camera, audio, pan-tilt control, and integration are not implemented yet. Person detection is the development baseline; the final drone detector requires separate training and validation.
 
 ## Technical Design
 
@@ -24,3 +26,113 @@ The current approved technical design is available at:
 - Git / GitHub
 
 Hardware integration will be performed later on a native Ubuntu reference machine.
+
+## Run the visual subsystem
+
+Run commands from the repository root using the existing Python 3.12 virtual environment. PyTorch/torchvision must already be installed for the chosen CPU/CUDA environment; preserve a working CUDA installation. The project dependencies are listed in `requirements.in` and pinned in `requirements.txt`, including `lap`, which BoT-SORT requires. These files are not a complete transitive environment lock.
+
+```bash
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Place the pretrained COCO YOLO11n weights at `models/yolo11n.pt`, and your media under `data/`. These directories and all run outputs are ignored by Git. Obtain weights during setup from the [official YOLO11 model documentation](https://docs.ultralytics.com/models/yolo11/); the application requires an existing local file and disables runtime dependency auto-installation.
+
+```bash
+# Detect people in one image; saves an annotated image and measurements.
+python -m src.vision --source data/test.jpg
+
+# Track people in a video, automatically selecting CUDA:0 or CPU.
+python -m src.vision --source data/example.mp4
+
+# Require a GPU explicitly, limit a benchmark, and omit media encoding.
+python -m src.vision --source data/example.mp4 --device cuda:0 --max-frames 300 --no-save-media
+
+# Optional OpenCV preview; requires a working desktop display.
+python -m src.vision --source data/example.mp4 --show
+
+# Force CPU and choose a new output directory.
+python -m src.vision --source data/test.jpg --device cpu --output runs/vision/my-image-run
+```
+
+`--device auto` falls back to CPU when CUDA is unavailable; an explicit CUDA request fails clearly instead. GPU visibility must be checked in the process running the application: an agent sandbox can hide a GPU that is available in the normal WSL shell.
+
+The default output is a new `runs/vision/<UTC timestamp>/` directory. Existing output directories are never overwritten. Each successful run writes:
+
+- `annotated.jpg` for an image, or `annotated.avi` (MJPG) for a video, unless `--no-save-media` is set.
+- `frames.jsonl`: frame ID, current boxes/confidences/track IDs, target observation, and timings.
+- `summary.json`: device, dependency versions, settings, completion status and performance totals.
+
+On a video preview, press Q or Escape to stop. An image preview waits for a key. Headless operation is the default and still produces viewable saved media. The output video has no audio, uses the input's nominal FPS, and pads odd frame dimensions to even values for encoding. Variable-frame-rate timing is not preserved. Videos without valid FPS metadata can still run with `--no-save-media`.
+
+## Configuration and reusable API
+
+[configs/person.yaml](configs/person.yaml) selects the local model, target class by name, `imgsz=640`, `confidence=0.35`, and three-frame target confirmation. Model and tracker paths are relative to that YAML file. The class name is resolved against the model's labels rather than assuming that class 0 always means person.
+
+[configs/botsort.yaml](configs/botsort.yaml) explicitly selects BoT-SORT with `sparseOptFlow` camera-motion compensation and ReID disabled, as required by the approved design. Tracker parameters are explicit so an upstream default change does not select a different tracker. At the approved detection confidence of 0.35, lower-confidence detections below that value do not reach BoT-SORT's second association stage. See the [Ultralytics tracking documentation](https://docs.ultralytics.com/modes/track/).
+
+`VisionProcessor` owns a model and tracker for one sequential stream. It accepts BGR `uint8` arrays and returns plain dataclasses, with no capture device, file writer, or GUI dependency in its processing interface:
+
+```python
+from time import monotonic
+import cv2
+from src.vision.config import load_config
+from src.vision.processor import VisionProcessor
+
+processor = VisionProcessor(load_config(), device="auto", tracking=True)
+frame = cv2.imread("data/test.jpg")
+result = processor.process(frame, frame_id=0, t_frame=monotonic())
+print(result.detections, result.target)
+processor.reset()  # Required before an independent sequence; preserves loaded weights.
+```
+
+For still images, use `tracking=False`; boxes have no track IDs or locked target. Keep image detection and video tracking in separate processor instances. Processors are for sequential use by one caller.
+
+All tracked people are reported. The first candidate is the tracked person with highest confidence (lowest ID breaks ties). Three consecutive observations of that candidate lock one target. Once locked, another ID never replaces it silently. A missing target has `valid=False` and no box/confidence; its locked ID is retained until `reset()`. This is observation selection only: loss timeouts, control decisions, and acoustic handoff belong to future integration.
+
+`TargetObservation` contains `frame_id`, `t_frame`, `t_result`, `target_id`, `bbox`, `confidence`, and `valid`. Timestamps use the host monotonic clock. For file input, `t_frame` is recorded immediately after decode/read returns; it is not a camera exposure timestamp. The separate `source_time_seconds` field is frame index divided by nominal FPS, not a measured presentation timestamp.
+
+## Performance and validation
+
+One warmup frame is excluded from the measurements and its tracking state is reset. Startup and warmup times are reported separately. CUDA is synchronized around processing for completed-work measurements.
+
+- `mean_inference_ms`: Ultralytics' model-forward time; excludes tracking and file I/O.
+- `mean_processing_ms` / `processing_fps`: complete frame processing, including preprocessing, inference, postprocessing, tracking and observation conversion.
+- `loop_fps`: offline throughput including decoding, records, optional drawing/encoding/display, and cleanup. Still-image key-wait time is excluded. This is not camera FPS or a real-time deadline guarantee.
+
+File replay processes every frame in order, using bounded memory and no frame queue. Live capture will later need the latest-frame policy from the design. Tracker IDs can change after occlusion; appearance ReID is disabled. A repeated or translated still-image video only verifies functionality, not tracking accuracy. Recorded checks and measurements are in [docs/experiments.md](docs/experiments.md).
+
+```bash
+# Fast automated checks; no model, media, network or GPU required.
+VISION_SMOKE=0 python -m unittest discover -s tests -v
+
+# Optional actual inference check using local models/yolo11n.pt and data/test.jpg.
+VISION_SMOKE=1 VISION_DEVICE=cpu python -m unittest discover -s tests -p test_inference_smoke.py -v
+# Replace cpu with cuda:0 to require CUDA.
+```
+
+## Continuous integration
+
+[CI](.github/workflows/ci.yml) runs one Ubuntu 24.04 / Python 3.12 job on pushes
+and pull requests. It installs CPU-only PyTorch from the official CPU wheel index,
+plus NumPy, OpenCV and PyYAML constrained by `requirements.txt`. Normal tests mock
+Ultralytics inference and hardware access, so CI does not install Ultralytics,
+torchvision, lap, or audio/serial packages.
+
+The existing `VISION_SMOKE=1` opt-in separates real-inference checks from normal
+tests. CI explicitly sets it to `0`, so discovery reports that check as skipped.
+Normal tests create their own tiny temporary fixtures; no prepared media, model
+weights, display, GPU, hardware or running external service is required. Future
+hardware-dependent checks must also be opt-in and skipped by default.
+
+To reproduce CI in a separate Python 3.12 virtual environment:
+
+```bash
+python -m pip install torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -c requirements.txt numpy opencv-python PyYAML
+python -c "import torch; assert torch.version.cuda is None, 'CI requires CPU-only PyTorch'"
+VISION_SMOKE=0 python -m unittest discover -s tests -v
+```
+
+Use a separate environment for these CPU-only installation commands to preserve
+the application's CUDA environment.

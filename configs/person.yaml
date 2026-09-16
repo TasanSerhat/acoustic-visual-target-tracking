@@ -1,0 +1,7 @@
+# Paths are relative to this file. The weights must already exist locally.
+model: ../models/yolo11n.pt
+tracker: botsort.yaml
+target_class: person
+imgsz: 640
+confidence: 0.35
+lock_frames: 3

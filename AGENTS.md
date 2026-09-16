@@ -27,7 +27,7 @@ In particular, do not add:
 - backend services
 - databases
 - message brokers
-- CI/CD infrastructure
+- complex CI/CD or deployment infrastructure
 - complex design patterns
 - additional hardware platforms
 
@@ -69,4 +69,57 @@ Create folders and modules only when they are actually needed.
 
 Implement the smallest clear solution required for the current task.
 
-Before making architecture-level changes, check the technical design document and ask if the change conflicts with it.
+Before changing the approved system or hardware architecture, check the technical
+design document and discuss the proposed change with the user.
+
+## Agent Autonomy
+
+Within the current milestone, act as the primary software engineer.
+
+Inspect the existing implementation and make reasonable implementation-level
+decisions autonomously. You may create or refactor modules, tests, configuration,
+interfaces, and small supporting utilities when they improve the milestone.
+
+Do not ask for approval for routine decisions such as file organization,
+function/class structure, internal APIs, test structure, or small refactors.
+
+Validate your implementation, investigate failures, and fix problems before
+reporting completion.
+
+Discuss before making changes that:
+
+- alter the approved system or hardware architecture
+- introduce a major framework, service, platform, or significant dependency
+- change the research questions or experiment methodology
+- require physical measurements or calibration results that are not available
+
+If a decision would rely on an invented measurement, discuss what needs to be
+measured instead. Never present assumptions as physical measurements or results.
+
+Prefer completing a coherent engineering milestone over making isolated
+micro-edits.
+
+## Git and CI
+
+Do not perform Git commits, pushes, merges, rebases, or other history-changing
+operations unless explicitly requested by the user.
+
+Keep main in a working state.
+
+A single lightweight CI workflow for hardware-independent automated checks is
+allowed. Use Ubuntu, Python 3.12, CPU-only PyTorch, and only the dependencies
+needed by those checks.
+
+CI must not depend on:
+
+- NVIDIA GPU availability
+- physical cameras, microphones, serial devices, or pan-tilt hardware
+- model-weight downloads
+- external services
+- prepared model/media fixtures or generated experiment outputs
+
+Keep real-inference and hardware checks explicitly opt-in; normal CI must skip
+them. Self-contained tests may create small temporary fixtures during execution.
+
+Do not add matrices, deployment steps, coverage services, or complex CI/CD
+infrastructure unless explicitly requested.
