@@ -10,7 +10,9 @@ The system will use acoustic direction estimation to guide an active pan-tilt ca
 
 The first visual subsystem supports person detection in local images and person tracking in prerecorded videos. It uses local YOLO11n weights and BoT-SORT, selects CUDA when available, and saves annotated media and runtime measurements.
 
-Physical camera, audio, pan-tilt control, and integration are not implemented yet. Person detection is the development baseline; the final drone detector requires separate training and validation.
+M2 adds a reusable acoustic subsystem: six-channel synthetic signals, pairwise GCC-PHAT delays, azimuth estimation, diagnostic quality components, and rate-limited `AcousticCue` outputs. Quantitative synthetic validation covers multiple directions and noise levels; it does not establish real UMA-8 accuracy.
+
+Physical camera/microphone capture, pan-tilt control, integration, and quality-to-uncertainty calibration are not implemented yet. Person detection is the development baseline; the final drone detector requires separate training and validation.
 
 ## Technical Design
 
@@ -111,10 +113,32 @@ VISION_SMOKE=1 VISION_DEVICE=cpu python -m unittest discover -s tests -p test_in
 # Replace cpu with cuda:0 to require CUDA.
 ```
 
+## Run the acoustic subsystem's synthetic validation
+
+The acoustic code uses the existing NumPy and PyYAML dependencies. It needs no GPU,
+model, prepared audio, microphone, or additional installation. From the repository root:
+
+```bash
+.venv/bin/python -m src.audio.validate
+# A smaller, repeatable sweep with a deliberately different angle grid:
+.venv/bin/python -m src.audio.validate --azimuth-step 17 --snr clean 10 0 --repeats 5
+```
+
+Each run creates `summary.json` and `trials.csv` in a new, ignored `runs/audio/`
+directory. `--output` can select another new directory; existing reports are never
+overwritten. `--help` lists all options. The default
+[synthetic profile](configs/audio_synthetic.yaml) uses a **hypothetical 40 mm radius
+hexagon**, not measured UMA-8 geometry or a known USB channel map.
+
+See [the acoustic API and assumptions](docs/audio.md) for integration, sign/time
+conventions and diagnostics, and [experiment results](docs/experiments.md) for the
+recorded sweeps. Audio correctness tests run in the normal test suite above;
+robustness sweeps are separate experiments and are not CI accuracy gates.
+
 ## Continuous integration
 
-[CI](.github/workflows/ci.yml) runs one Ubuntu 24.04 / Python 3.12 job on pushes
-and pull requests. It installs CPU-only PyTorch from the official CPU wheel index,
+[CI](.github/workflows/ci.yml) runs one Ubuntu 24.04 / Python 3.12 job on pull requests
+targeting `main`. It installs CPU-only PyTorch from the official CPU wheel index,
 plus NumPy, OpenCV and PyYAML constrained by `requirements.txt`. Normal tests mock
 Ultralytics inference and hardware access, so CI does not install Ultralytics,
 torchvision, lap, or audio/serial packages.
