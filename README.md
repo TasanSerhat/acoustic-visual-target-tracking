@@ -12,7 +12,16 @@ The first visual subsystem supports person detection in local images and person 
 
 M2 adds a reusable acoustic subsystem: six-channel synthetic signals, pairwise GCC-PHAT delays, azimuth estimation, diagnostic quality components, and rate-limited `AcousticCue` outputs. Quantitative synthetic validation covers multiple directions and noise levels; it does not establish real UMA-8 accuracy.
 
-Physical camera/microphone capture, pan-tilt control, integration, and quality-to-uncertainty calibration are not implemented yet. Person detection is the development baseline; the final drone detector requires separate training and validation.
+M3 connects those output contracts through a reusable control/integration layer:
+acoustic cueing, FOV-based search, visual P centering, freshness checks, temporary
+loss, terminal loss and stopping. A simulated pan-tilt and ideal camera fixture
+exercise the closed loop on a virtual clock; their behavior is not measured
+Waveshare/ST3215 or Arducam performance.
+
+Physical camera/microphone capture, the Waveshare serial adapter, and
+quality-to-uncertainty calibration are not implemented yet. Person detection is
+the development baseline; the final drone detector requires separate training
+and validation. The complete final A/B/C evaluation remains future work.
 
 ## Technical Design
 
@@ -134,6 +143,28 @@ See [the acoustic API and assumptions](docs/audio.md) for integration, sign/time
 conventions and diagnostics, and [experiment results](docs/experiments.md) for the
 recorded sweeps. Audio correctness tests run in the normal test suite above;
 robustness sweeps are separate experiments and are not CI accuracy gates.
+
+## Run the control/integration simulation
+
+```bash
+# All deterministic scenarios, without hardware, models, media, GPU or display.
+.venv/bin/python -m src.integration.simulate
+
+# Select specific scenarios; output must be a new directory.
+.venv/bin/python -m src.integration.simulate --scenario cue_track temporary_loss stale_observation --output runs/control/my-simulation
+```
+
+[control_simulation.yaml](configs/control_simulation.yaml) separates initial
+control/policy settings from hypothetical motor speed, camera FOV and latency.
+The runner uses the real M2 estimator and M1 target selector, with synthetic boxes
+and stable IDs in place of detector/tracker inference. It writes a labeled
+`summary.json` and one CSV trace per scenario under ignored `runs/control/` and
+returns a failure status if a scenario's behavior checks fail.
+
+See [control/integration interfaces and assumptions](docs/control.md) and the
+[recorded simulation results](docs/experiments.md#m3--active-cue-to-camera-control-simulation).
+All M3 tests join the existing hardware-independent suite; no new dependencies or
+CI infrastructure are required.
 
 ## Continuous integration
 
