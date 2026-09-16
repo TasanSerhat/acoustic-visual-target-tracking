@@ -1,0 +1,42 @@
+# DEVELOPMENT SIMULATION ONLY. No physical camera/servo/calibration measurements.
+label: M3 simulation; ideal motor and camera assumptions, not ST3215 or Arducam performance
+control:
+  # Approved initial person-control settings; not measured servo specifications.
+  pan_limits: [-80.0, 80.0]
+  tilt_limits: [-20.0, 35.0]
+  control_hz: 20.0
+  slew_speed: 30.0
+  pan_gain: 20.0
+  tilt_gain: 15.0
+  pan_track_speed: 10.0
+  tilt_track_speed: 8.0
+  deadband: 0.08
+  max_tick_gap: 0.3
+integration:
+  initial_tilt_deg: 0.0
+  search_limits: [-60.0, 60.0]
+  cue_half_width_deg: 15.0
+  # Assumed alignment for simulation. Real sign/offset require calibration.
+  audio_sign: 1
+  audio_offset_deg: 0.0
+  min_cue_quality: 0.5  # Development threshold, not calibrated uncertainty.
+  cue_consistency_deg: 15.0
+  cue_max_age: 0.3
+  observation_max_age: 0.3
+  feedback_max_age: 0.3
+  listen_timeout: 1.0
+  settle_tolerance_deg: 3.0
+  settle_seconds: 0.2
+  motion_timeout_slack: 1.0
+  dwell_seconds: 1.0
+  acquisition_timeout: 15.0
+  loss_timeout: 1.0
+simulation:
+  motor_speed_deg_s: 60.0
+  motor_watchdog_seconds: 0.5
+  hfov_deg: 40.0
+  vfov_deg: 30.0
+  width: 640
+  height: 480
+  camera_fps: 10.0
+  vision_latency_seconds: 0.05

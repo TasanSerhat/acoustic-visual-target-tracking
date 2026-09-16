@@ -7,3 +7,4 @@ PyYAML
 sounddevice
 soundfile
 pyserial
+pytest
