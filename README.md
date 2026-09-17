@@ -21,13 +21,21 @@ Waveshare/ST3215 or Arducam performance.
 Physical camera/microphone capture, the Waveshare serial adapter, and
 quality-to-uncertainty calibration are not implemented yet. Person detection is
 the development baseline; the final drone detector requires separate training
-and validation. The complete final A/B/C evaluation remains future work.
+and validation. The final held-out physical A/B/C evaluation remains future work.
+
+M4 adds A/B/C acquisition strategies using the same control and vision-selection
+path, phase-labelled trial records, and a frozen-protocol workflow. Deterministic
+comparisons use injected acoustic uncertainty and ideal camera/motor fixtures;
+they validate experiment mechanics, not adaptive superiority or physical accuracy.
+
+Research questions, experimental strategies, metrics, and claim boundaries are
+defined in the [research design](docs/research-design.md). A concise summary of
+the closest prior art is available in the [literature review](docs/literature.md).
 
 ## Technical Design
 
-The current approved technical design is available at:
-
-[Technical design v1.2](docs/akustik_gorsel_takip_teknik_tasarim_v1_2.docx)
+The approved system and hardware architecture is defined in
+[technical design v1.2](docs/akustik_gorsel_takip_teknik_tasarim_v1_2.docx).
 
 ## Development Environment
 
@@ -99,7 +107,7 @@ processor.reset()  # Required before an independent sequence; preserves loaded w
 
 For still images, use `tracking=False`; boxes have no track IDs or locked target. Keep image detection and video tracking in separate processor instances. Processors are for sequential use by one caller.
 
-All tracked people are reported. The first candidate is the tracked person with highest confidence (lowest ID breaks ties). Three consecutive observations of that candidate lock one target. Once locked, another ID never replaces it silently. A missing target has `valid=False` and no box/confidence; its locked ID is retained until `reset()`. This is observation selection only: loss timeouts, control decisions, and acoustic handoff belong to future integration.
+All tracked people are reported. The first candidate is the tracked person with highest confidence (lowest ID breaks ties). Three consecutive observations of that candidate lock one target. Once locked, another ID never replaces it silently. A missing target has `valid=False` and no box/confidence; its locked ID is retained until `reset()`. Loss timeouts, control decisions, and acoustic handoff belong to the [integration layer](docs/control.md).
 
 `TargetObservation` contains `frame_id`, `t_frame`, `t_result`, `target_id`, `bbox`, `confidence`, and `valid`. Timestamps use the host monotonic clock. For file input, `t_frame` is recorded immediately after decode/read returns; it is not a camera exposure timestamp. The separate `source_time_seconds` field is frame index divided by nominal FPS, not a measured presentation timestamp.
 
@@ -165,6 +173,24 @@ See [control/integration interfaces and assumptions](docs/control.md) and the
 [recorded simulation results](docs/experiments.md#m3--active-cue-to-camera-control-simulation).
 All M3 tests join the existing hardware-independent suite; no new dependencies or
 CI infrastructure are required.
+
+## Run the A/B/C research prototype
+
+```bash
+# Ten identical conditions for A/B/C; no models, media or hardware needed.
+.venv/bin/python -m src.experiments.simulate
+# Exercise a shared timeout, preserving all three failed trials.
+.venv/bin/python -m src.experiments.simulate --scenario no_target --acquisition-timeout 2
+```
+
+The [example policy](configs/experiment_simulation.yaml) uses a configurable 30°
+fixed half-width and supplied uncertainty for adaptive width. These are simulation
+settings, not a calibrated baseline. Each new ignored `runs/experiments/` directory
+contains `run.json`, raw `events.jsonl`, and `trials.csv`, including failures.
+
+See [the M4 guide](docs/experimental-prototype.md) for the reusable trial API,
+phase labels, development-width selection and freezing, metrics, fairness checks,
+and remaining physical-calibration work. New tests run with the normal suite.
 
 ## Continuous integration
 
