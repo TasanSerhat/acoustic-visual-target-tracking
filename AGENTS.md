@@ -123,3 +123,18 @@ them. Self-contained tests may create small temporary fixtures during execution.
 
 Do not add matrices, deployment steps, coverage services, or complex CI/CD
 infrastructure unless explicitly requested.
+
+## Research Design Authority
+
+For system and hardware architecture, follow:
+`docs/akustik_gorsel_takip_teknik_tasarim_v1_2.docx`
+
+For research questions, experimental strategies, calibration/evaluation
+separation, metrics and research claims, follow:
+`docs/research-design.md`
+
+When an older research-specific detail in technical design v1.2 conflicts with
+`docs/research-design.md`, the research-design document takes precedence.
+
+The research-design document does not override system or hardware architecture
+decisions in technical design v1.2.
