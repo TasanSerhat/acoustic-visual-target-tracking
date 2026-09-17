@@ -27,7 +27,7 @@ class LocalInferenceSmokeTests(unittest.TestCase):
         image_path = ROOT / "data/test.jpg"
         for path in (model_path, image_path):
             if not path.is_file():
-                self.skipTest(f"Local smoke fixture is absent: {path}; no download attempted")
+                self.fail(f"Requested smoke fixture is absent: {path}; no download attempted")
 
         frame = cv2.imread(str(image_path))
         self.assertIsNotNone(frame, f"Cannot decode person fixture: {image_path}")

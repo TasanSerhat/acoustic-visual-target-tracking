@@ -104,7 +104,8 @@ New run directories under ignored `runs/experiments/` contain:
   hashes, frozen artifact, completion status and any incomplete trial IDs.
 - `events.jsonl`: trial start/stop/end, every delivered cue and diagnostics,
   original visual observations/frame sizes, truth timestamps, state transitions,
-  planned sector/grid, executed viewpoint goals, motor commands and feedback.
+  planned sector/grid, issued viewpoint goals, last motion reference and feedback
+  at each tick, and explicit trial stop outcomes.
   Invalid numeric input is represented by an explicit `nonfinite` object.
 - `trials.csv`: one row per completed attempt, including success, timeout, early
   search failure, caller abort or exception. An interrupted process may leave a
@@ -147,6 +148,14 @@ The current file sink is synchronous for deterministic offline work. A physical
 control loop must put a bounded writer queue behind the `emit(record)` boundary,
 surface dropped/write-failed records, and measure recording load equally across
 strategies. M4 establishes neither real-time disk timing nor crash-proof storage.
+
+Use `python3 scripts/project.py inspect RUN_DIRECTORY` to cross-check raw records
+and CSV metrics without excluding failed/timeout attempts. Write/close failures
+propagate; trial cleanup attempts a stop and preserves the original exception.
+Run cleanup attempts both stream closes and records incomplete trial IDs/errors
+where storage remains writable. Metadata replacement protects the previous
+record against a partially written update. See the [handbook](handbook.md) for
+replay, output discovery and interruption recovery.
 
 ## Evidence and remaining hardware work
 

@@ -2,7 +2,6 @@
 
 import json
 import math
-import os
 import sys
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -12,6 +11,8 @@ from time import monotonic, perf_counter
 
 import cv2
 import numpy as np
+
+from src.ui.display import ensure_display
 
 from .config import VisionConfig
 from .processor import FrameResult, VisionProcessor
@@ -101,8 +102,8 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
     started = perf_counter()
     if max_frames is not None and (type(max_frames) is not int or max_frames < 1):
         raise ValueError("max_frames must be a positive integer")
-    if show and sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        raise ValueError("No graphical display is available. Run without --show to save annotated media.")
+    if show:
+        ensure_display()
     output = (output or Path("runs/vision") / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")).resolve()
     if output.exists():
         raise FileExistsError(f"Output directory already exists; choose a new path: {output}")
@@ -114,6 +115,7 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
     frames = detected_frames = valid_target_frames = 0
     inference_ms = processing_ms = 0.0
     loop_start = None
+    output_created = False
     status = "completed"
     failure = None
     preview_wait_seconds = 0.0
@@ -135,6 +137,7 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
             cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
             window_open = True
         output.mkdir(parents=True, exist_ok=False)
+        output_created = True
         records = (output / "frames.jsonl").open("w")
         if save_media and not media.is_image:
             writer = cv2.VideoWriter(str(output / "annotated.avi"), cv2.VideoWriter_fourcc(*"MJPG"), media.fps, output_size)
@@ -190,15 +193,24 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
         status, failure = "failed", str(error)
         raise
     finally:
-        media.close()
+        original_error = sys.exc_info()[1]
+        cleanup_errors = []
+        cleanup = [media.close]
         if writer is not None:
-            writer.release()
+            cleanup.append(writer.release)
         if records is not None:
-            records.close()
+            cleanup.append(records.close)
         if window_open:
-            cv2.destroyWindow(WINDOW)
-        if loop_start is not None:
-            loop_seconds = perf_counter() - loop_start - preview_wait_seconds
+            cleanup.append(lambda: cv2.destroyWindow(WINDOW))
+        for close in cleanup:
+            try:
+                close()
+            except Exception as error:
+                cleanup_errors.append(error)
+        if cleanup_errors:
+            status, failure = "failed", failure or str(cleanup_errors[0])
+        if output_created:
+            loop_seconds = perf_counter() - loop_start - preview_wait_seconds if loop_start is not None else None
             summary = {
                 "status": status, "error": failure, "source": str(media.source),
                 "mode": "detect" if media.is_image else "track",
@@ -214,11 +226,20 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
                 "mean_inference_ms": inference_ms / frames if frames else None,
                 "mean_processing_ms": processing_ms / frames if frames else None,
                 "processing_fps": frames * 1000 / processing_ms if processing_ms else None,
-                "loop_seconds": loop_seconds, "loop_fps": frames / loop_seconds,
+                "loop_seconds": loop_seconds, "loop_fps": frames / loop_seconds if loop_seconds else None,
+                "cleanup_errors": [str(error) for error in cleanup_errors],
                 "preview_wait_seconds": preview_wait_seconds,
                 "timing_scope": "One warmup frame excluded. Processing includes detector, tracker and observation conversion; loop also includes decode, logging, optional drawing/encoding/display and cleanup, excluding time waiting for a key on still images. Startup includes warmup/model loading.",
                 "save_media": save_media, "show": show, "output": str(output),
             }
-            (output / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+            try:
+                (output / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+            except Exception as error:
+                cleanup_errors.append(error)
+        if cleanup_errors:
+            if original_error is None:
+                raise cleanup_errors[0]
+            for error in cleanup_errors:
+                original_error.add_note(f"Vision cleanup also failed: {error}")
     print(json.dumps(summary, indent=2, allow_nan=False))
     return summary

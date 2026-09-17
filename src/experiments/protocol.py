@@ -72,7 +72,7 @@ class ExperimentProtocol:
             raise ValueError("Explicit HFOV required")
         if not isinstance(self.sources, dict) or not self.sources:
             raise ValueError("Input/adapter/configuration provenance is required")
-        if self.calibration_sha256 is not None and (len(self.calibration_sha256) != 64
+        if self.calibration_sha256 is not None and (not isinstance(self.calibration_sha256, str) or len(self.calibration_sha256) != 64
                 or any(c not in "0123456789abcdef" for c in self.calibration_sha256)):
             raise ValueError("calibration_sha256 must identify an actual later calibration artifact")
         fingerprint(self.to_dict())  # Refuse nonfinite or unserializable configuration.
@@ -123,8 +123,7 @@ def freeze_protocol(path: Path, protocol: ExperimentProtocol, *, phase: Phase,
     """Record a development decision; never select a width using evaluation results."""
     if Phase(phase) == Phase.EVALUATION:
         raise ValueError("Cannot create or retune a frozen protocol from evaluation")
-    if not source_run_ids or not all(isinstance(x, str) and x.strip() for x in source_run_ids) or not selection_note.strip():
-        raise ValueError("Record development/calibration run references and a selection rationale")
+    _validate_selection(source_run_ids, selection_note)
     if protocol.data_kind == "physical" and (protocol.uncertainty_source != "calibrated" or not protocol.calibration_sha256):
         raise ValueError("Physical evaluation needs a real calibration artifact, not injected uncertainty")
     body = {"schema_version": 1, "protocol": protocol.to_dict(),
@@ -143,19 +142,28 @@ def read_frozen(path: Path) -> dict:
     return frozen
 
 
+def _validate_selection(source_run_ids, selection_note):
+    if (not isinstance(source_run_ids, list) or not source_run_ids
+            or not all(isinstance(x, str) and x.strip() for x in source_run_ids)
+            or not isinstance(selection_note, str) or not selection_note.strip()):
+        raise ValueError("Record development/calibration run references and a selection rationale")
+
+
 def validate_frozen(frozen: dict, protocol: ExperimentProtocol | None = None) -> None:
     if not isinstance(frozen, dict):
         raise ValueError("Expected a frozen protocol object")
     body = {k: v for k, v in frozen.items() if k != "freeze_sha256"}
     if frozen.get("schema_version") != 1 or frozen.get("freeze_sha256") != fingerprint(body):
         raise ValueError("Frozen protocol fingerprint mismatch")
+    required = {"protocol", "protocol_sha256", "selected_in_phase", "source_run_ids", "selection_note", "software"}
+    if not required <= frozen.keys() or not isinstance(frozen["software"], dict):
+        raise ValueError("Incomplete frozen protocol")
     decoded = ExperimentProtocol.from_dict(frozen["protocol"])
     if (decoded.sha256 != frozen["protocol_sha256"]
             or (protocol is not None and decoded.sha256 != protocol.sha256)):
         raise ValueError("Run settings differ from the frozen protocol")
     if frozen["selected_in_phase"] not in (Phase.DEVELOPMENT, Phase.CALIBRATION):
         raise ValueError("Frozen settings must originate from development/calibration")
-    if not frozen["source_run_ids"] or not frozen["selection_note"].strip():
-        raise ValueError("Missing baseline-selection provenance")
+    _validate_selection(frozen["source_run_ids"], frozen["selection_note"])
     if decoded.data_kind == "physical" and (decoded.uncertainty_source != "calibrated" or not decoded.calibration_sha256):
         raise ValueError("Physical evaluation cannot use uncalibrated/injected uncertainty")

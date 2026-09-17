@@ -209,7 +209,7 @@ class RunnerTests(TemporaryMediaTest):
 
     def test_still_image_preview_wait_is_excluded_from_runtime(self):
         with contextlib.ExitStack() as stack:
-            stack.enter_context(patch.dict("src.vision.runner.os.environ", {"DISPLAY": ":mock"}))
+            stack.enter_context(patch("src.vision.runner.ensure_display"))
             for name in ("namedWindow", "imshow", "destroyWindow"):
                 stack.enter_context(patch(f"src.vision.runner.cv2.{name}"))
             key = stack.enter_context(patch("src.vision.runner.cv2.waitKey", return_value=32))
@@ -240,6 +240,24 @@ class RunnerTests(TemporaryMediaTest):
         self.assertEqual(summary["frames"], 1)
         self.assertIn("Video ended early", summary["error"])
         self.assertEqual(len((self.output / "frames.jsonl").read_text().splitlines()), 1)
+
+    def test_writer_startup_failure_leaves_failed_summary_and_closes_all_resources(self):
+        captures = [capture_for([self.frame]), capture_for([self.frame])]
+        writer = Mock()
+        writer.isOpened.return_value = False
+        writer.release.side_effect = OSError("release failed")
+        with patch("src.vision.runner.cv2.VideoCapture", side_effect=captures), patch(
+            "src.vision.runner.cv2.VideoWriter", return_value=writer
+        ), self.assertRaisesRegex(RuntimeError, "MJPG video writer") as raised:
+            run(source=self.video_path(), config=self.config, output=self.output)
+        for capture in captures:
+            capture.release.assert_called_once()
+        summary = json.loads((self.output / "summary.json").read_text())
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(summary["frames"], 0)
+        self.assertIsNone(summary["loop_seconds"])
+        self.assertEqual(summary["cleanup_errors"], ["release failed"])
+        self.assertIn("release failed", raised.exception.__notes__[0])
 
     def test_unknown_video_fps_requires_explicit_no_save_media(self):
         capture = capture_for([self.frame], fps=0.0)

@@ -8,6 +8,23 @@ The system will use acoustic direction estimation to guide an active pan-tilt ca
 
 ## Current Status
 
+M1–M4 are feature-complete for the pre-hardware phase. Start with the
+[project handbook](docs/handbook.md) for setup, daily commands, run inspection,
+demonstrations, protocol freezing and the physical bring-up checklist.
+The [readiness review](docs/pre-hardware-review.md) records the hardening findings,
+validation evidence and remaining limitations.
+
+```bash
+python3 scripts/project.py preflight
+python3 scripts/project.py test
+python3 scripts/project.py readiness --vision-source data/test.jpg
+```
+
+The dispatcher uses the active virtual environment or `.venv`; it never installs
+packages. `readiness` explicitly reports omitted CPU-CI/inference checks. A small
+OpenCV UI replays M4 logs (`project.py ui RUN_DIRECTORY`); `--render NEW.png`
+works headlessly. Simulated observations are labeled schematics, not camera video.
+
 The first visual subsystem supports person detection in local images and person tracking in prerecorded videos. It uses local YOLO11n weights and BoT-SORT, selects CUDA when available, and saves annotated media and runtime measurements.
 
 M2 adds a reusable acoustic subsystem: six-channel synthetic signals, pairwise GCC-PHAT delays, azimuth estimation, diagnostic quality components, and rate-limited `AcousticCue` outputs. Quantitative synthetic validation covers multiple directions and noise levels; it does not establish real UMA-8 accuracy.
@@ -217,3 +234,8 @@ VISION_SMOKE=0 python -m unittest discover -s tests -v
 
 Use a separate environment for these CPU-only installation commands to preserve
 the application's CUDA environment.
+
+The shared local/CI entry point is now
+`python3 scripts/project.py --python /path/to/cpu-env/bin/python ci`; it also checks
+dependency compatibility, local documentation links and `git diff --check`. See
+the [handbook's complete workflow](docs/handbook.md#reproduce-ci-and-the-readiness-check).

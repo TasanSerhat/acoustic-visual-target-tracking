@@ -351,14 +351,15 @@ class Coordinator:
                     self._move(now, joints)
                 elif self.state == State.LISTEN:
                     self._hold(now)
-                    pan = self._receive_cue(now, cue)
-                    if pan is not None:
-                        self._set_plan(fallback=False, center_deg=pan)
-                        self._begin_move(now, joints, (pan, self.config.initial_tilt_deg))
-                    elif now - self._listen_started >= self.config.listen_timeout - 1e-9:
-                        self._events.append("fallback: no_usable_cue")
-                        self._set_plan(fallback=True)
-                        self._begin_move(now, joints, (clip(joints.pan_deg, self.config.search_limits), self.config.initial_tilt_deg))
+                    if self.stop_confirmed:
+                        pan = self._receive_cue(now, cue)
+                        if pan is not None:
+                            self._set_plan(fallback=False, center_deg=pan)
+                            self._begin_move(now, joints, (pan, self.config.initial_tilt_deg))
+                        elif now - self._listen_started >= self.config.listen_timeout - 1e-9:
+                            self._events.append("fallback: no_usable_cue")
+                            self._set_plan(fallback=True)
+                            self._begin_move(now, joints, (clip(joints.pan_deg, self.config.search_limits), self.config.initial_tilt_deg))
                 elif self.state == State.SEARCH:
                     self._search(now, joints)
                 elif self.state == State.TRACK:
@@ -370,7 +371,7 @@ class Coordinator:
                     else:
                         self.reason = "visual_missing_stale_or_wrong_id"
                         self._hold(now)
-                        if now - self._last_valid_t >= self.config.loss_timeout - 1e-9:
+                        if self.stop_confirmed and now - self._last_valid_t >= self.config.loss_timeout - 1e-9:
                             self._transition(State.LOST, "visual_loss_timeout")
         except (OSError, ValueError) as error:
             self._fault(now, f"control_fault: {error}")
