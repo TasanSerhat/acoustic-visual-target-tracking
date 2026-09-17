@@ -115,7 +115,13 @@ class ViewFreshnessTests(unittest.TestCase):
 class CommandTests(unittest.TestCase):
     def test_forwarded_options_preserve_order(self):
         args = ["project.py", "audio", "--snr", "clean", "0", "--repeats", "1"]
-        with patch("sys.argv", args), patch.object(project, "python") as call:
+        # This test exercises argument forwarding, not the fallback used when a
+        # user launches the dispatcher outside a virtual environment. CI's Python
+        # has sys.prefix == sys.base_prefix and no repository .venv, so make the
+        # interpreter-selection precondition explicit here.
+        with patch("sys.argv", args), patch.object(project.sys, "prefix", "/test/venv"), \
+                patch.object(project.sys, "base_prefix", "/test/base"), \
+                patch.object(project, "python") as call:
             self.assertEqual(project.main(), 0)
         call.assert_called_once_with("-m", "src.audio.validate", "--snr", "clean", "0", "--repeats", "1")
 
