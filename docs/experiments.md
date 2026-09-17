@@ -315,3 +315,97 @@ camera FOV/timestamps and array-to-camera alignment. The
 [adapter contract and follow-up details](control.md#replacing-the-simulated-adapter)
 separate these unknowns from the verified software behavior. Real serial control,
 UMA-8 capture, empirical uncertainty and final A/B/C evaluation remain unimplemented.
+
+## M4 — Experimental Strategy & Pre-Hardware Research Prototype
+
+**Deterministic simulation only. These outcomes verify software mechanics and
+logging, not C superiority, real acoustic accuracy, or UAV/servo performance.**
+The research protocol is defined in [research-design.md](research-design.md);
+the implementation and metric conventions are in
+[experimental-prototype.md](experimental-prototype.md).
+
+Reproduction commands (use new output paths if these already exist):
+
+```bash
+VISION_SMOKE=0 .venv/bin/python -m unittest discover -s tests
+.venv/bin/python -m src.experiments.simulate --output runs/experiments/m4-final \
+  --freeze runs/experiments/m4-frozen.json \
+  --selection-note "M4 deterministic mechanics only; 30-degree B width and injected uncertainty are not physical calibration or baseline selection."
+.venv/bin/python -m src.experiments.simulate --scenario no_target \
+  --acquisition-timeout 2 --output runs/experiments/m4-timeout-final
+.venv/bin/python -m src.experiments.simulate --phase evaluation \
+  --frozen runs/experiments/m4-frozen.json --output runs/experiments/m4-frozen-replay
+.venv/bin/python -m src.integration.simulate --output runs/control/m4-regression
+```
+
+The normal run uses `configs/experiment_simulation.yaml` and the shared M3
+control/simulation profile. Exact assumptions:
+
+- One static target per condition, elevation 0°, initially pan/tilt 0°; target
+  azimuth, cue azimuth and supplied uncertainty are listed below.
+- Ideal 40° × 30° camera FOV, 640×480, 10 captures/s, 50 ms result delay; fixture
+  confidence 0.9 and stable ID 7 feed the real M1 three-frame target selector.
+- Ideal motor capacity 60°/s and assumed 0.5 s watchdog; controller slew limit
+  30°/s at 20 Hz, with the unchanged M3 gains/limits/loss behavior. No measured
+  acceleration, backlash, camera delay, detection accuracy or servo dynamics.
+- Full eligible sector −60°…+60°; 3° settle tolerance for 0.2 s; 1 s dwell;
+  overlapping grid spacing ≤0.7 HFOV. Nearest uncovered view, left tie-break.
+- Scripted cues at 10 Hz starting at 0.1 s, quality 0.9; normally valid and without
+  delivery delay. First three consistent cues are accepted at 0.3 s. Both B/C
+  require finite supplied uncertainty ≤60°, quality ≥0.5, age ≤0.3 s and three
+  directions within 15°. No quality-to-uncertainty mapping is computed.
+- B uses one global 30° half-width. C uses supplied uncertainty directly (scale
+  1, margin 0°, bounds 0°…60°). Sectors are clipped to the same full limits.
+- Common acquisition timeout 15 s from the prepared-pose trigger; cue wait ≤1 s,
+  then full-sector fallback. The stress run changes only the common timeout to
+  2 s. No retries. No random seed or stochastic detector is used in this suite.
+
+The table gives **acquisition time in virtual seconds / sampled pan travel in
+degrees**. `failure` means search exhausted before timeout; its acquisition time
+is null in the records. One scripted repetition per condition/mode is used, so
+these counts are not estimates of physical success probability.
+
+| Condition: target / cue / supplied uncertainty (degrees) | A | B | C |
+| --- | --- | --- | --- |
+| Accurate: 45 / 45 / 5 | 9.15 / 120 | 2.35 / 45 | 2.35 / 45 |
+| Moderate error: 45 / 25 / 25 | 9.15 / 120 | 5.05 / 55 | 4.55 / 40 |
+| Large error, large uncertainty: 50 / 5 / 50 | 9.15 / 120 | 6.35 / 60 | 8.75 / 95 |
+| Large error, small uncertainty: 50 / 5 / 5 | 9.15 / 120 | 6.35 / 60 | 10.45 / 146.67 |
+| Both succeed: −45 / −42 / 35 | 4.15 / 40 | 2.25 / 42 | 2.25 / 42 |
+| Target invisible: 45 / 5 / 50 | failure / 120 | failure / 140 | failure / 180 |
+| Narrow, target invisible: 45 / 45 / 5 | failure / 120 | failure / 130 | failure / 130 |
+| Invalid cue: 45 / 45 / 10; valid=False | 9.15 / 120 | 10.25 / 120 | 10.25 / 120 |
+| Missing uncertainty: −45 / −42 / null | 4.15 / 40 | 5.25 / 40 | 5.25 / 40 |
+| Stale cue: 45 / 45 / 10; delivery delay 0.5 s | 9.15 / 120 | 10.25 / 120 | 10.25 / 120 |
+
+Verified mechanics:
+
+- All 30 normal trials remain in CSV and JSONL: 24 acquisitions and 6 explicit
+  search failures. All three short-budget trials are timeouts at exactly 2.0 s,
+  with null acquisition times and budget-penalized costs of 2.0 s. Their pan
+  travel is 13.33° (A), 12.5° (B), 12.5° (C).
+- In the large-error/large-uncertainty condition, raw DOA error is 45° for both
+  audio modes. B's sector [−25°, 35°] misses truth 50° and uses one fallback;
+  C's [−45°, 55°] contains it and uses no fallback. C is slower here despite
+  avoiding the initial miss. No requirement or test forces C to outperform B.
+- In the invisible-target/narrow-uncertainty condition, C issues one initial
+  viewpoint and B issues three, then both fall back. This validates width-driven
+  search extent independently of detector success.
+- The same input scene and cue schedule are used for all modes. An additional
+  equal-extent test proves that complete B/C control snapshots match after
+  removing only the strategy label. Invalid/missing/stale cues produce identical
+  B/C rejection and fallback behavior.
+- A separate calculation from JSONL reconstructed acquisition timestamps,
+  accumulated pan travel, failure-at-budget cost and sector membership for all
+  63 trials (30 development + 3 timeout + 30 frozen replay). The 30 replay trial
+  metrics match development exactly. Its `evaluation` label is still explicitly
+  paired with `simulation`; this is not held-out physical evidence.
+- All 163 discovered automated tests completed: **162 passed, one opt-in real
+  inference smoke test skipped**. New checks include frozen-setting/software
+  drift, failed/aborted trials, invalid feedback, real M2 diagnostic recording,
+  separate cue-time/plan-time truth, and FOV acquisition despite sector miss.
+  All 12 standalone M3 regression scenarios also passed.
+
+Reports, frozen artifacts and raw logs remain under ignored `runs/`. This
+milestone does not establish a physically selected B width, a real uncertainty
+mapping, or a final physical evaluation protocol.

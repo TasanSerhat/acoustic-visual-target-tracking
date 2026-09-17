@@ -1,7 +1,7 @@
-"""Development cue-to-camera state machine; no capture, inference or serial I/O.
+"""Shared A/B/C cue-to-camera state machine; no capture, inference or serial I/O.
 
 The caller supplies time and latest M1/M2 outputs. One MotionController owns the
-adapter. This is deliberately not a final A/B/C experiment/evaluation engine.
+adapter. Trial recording and protocol freezing belong to src.experiments.
 """
 
 from collections import deque
@@ -18,6 +18,7 @@ from src.vision.target import TargetObservation
 
 from .config import IntegrationConfig
 from .search import next_scan_position
+from .strategies import SearchPlan, SearchPolicy, SearchStrategy, make_plan
 
 
 class State(StrEnum):
@@ -44,6 +45,10 @@ class SystemSnapshot:
     observation_age: float | None
     stop_confirmed: bool
     events: tuple[str, ...]
+    search_strategy: SearchStrategy
+    search_plan: SearchPlan | None
+    search_goal: tuple[float, float] | None
+    search_step: int
 
 
 class Coordinator:
@@ -56,7 +61,9 @@ class Coordinator:
     """
 
     def __init__(self, motion: MotionController, config: IntegrationConfig, *, hfov_deg: float,
-                 reset_vision: Callable[[], None], reset_audio: Callable[[], None]):
+                 reset_vision: Callable[[], None], reset_audio: Callable[[], None],
+                 strategy: SearchStrategy = SearchStrategy.AUDIO_FIXED,
+                 search_policy: SearchPolicy | None = None):
         limits = motion.config
         if (not finite(hfov_deg) or not 0 < hfov_deg < 180
                 or not limits.pan_limits[0] <= config.search_limits[0] < config.search_limits[1] <= limits.pan_limits[1]
@@ -66,6 +73,12 @@ class Coordinator:
         if not callable(reset_vision) or not callable(reset_audio):
             raise ValueError("Explicit vision/audio reset callbacks are required")
         self.motion, self.config, self.hfov_deg = motion, config, hfov_deg
+        self.strategy = SearchStrategy(strategy)
+        # Preserve M3 standalone development behavior; experiments always supply
+        # an explicit policy and use the same uncertainty gate for B and C.
+        self.search_policy = search_policy or SearchPolicy(config.cue_half_width_deg, require_uncertainty=False)
+        if self.strategy == SearchStrategy.AUDIO_ADAPTIVE and not self.search_policy.require_uncertainty:
+            raise ValueError("Adaptive search requires supplied uncertainty")
         self.reset_vision, self.reset_audio = reset_vision, reset_audio
         self.state, self.reason = State.STOPPED, "not_started"
         self.stop_confirmed = False
@@ -86,6 +99,9 @@ class Coordinator:
         self._observed = []
         self._sector = self.config.search_limits
         self._full_search = True
+        self._plan = None
+        self._goal = None
+        self._search_step = 0
 
     def _transition(self, state, reason):
         if state != self.state:
@@ -117,11 +133,12 @@ class Coordinator:
             raise ValueError("Disconnected, stale or invalid joint feedback")
         return joints
 
-    def start(self, now: float) -> None:
+    def start(self, now: float, *, prepared: bool = False) -> None:
         """Explicit start/restart; safely home, clear inputs and open a new budget.
 
-        Homing is preparation within this development run's 15 s budget. This is
-        not a final experiment trigger or a physical homing/calibration routine.
+        Legacy runs home within the budget. Experimental trials use prepared=True:
+        a caller has already settled at the common initial pose before triggering
+        all modes. This checks feedback; it never teleports or calibrates hardware.
         """
         if not finite(now) or now < 0 or (self._last_tick is not None and now < self._last_tick):
             raise ValueError("Start time must be finite and not precede the last tick")
@@ -133,6 +150,8 @@ class Coordinator:
             joints = self._feedback(now)
             if not self.stop_confirmed:
                 raise ValueError("Cannot start without a confirmed stop")
+            if prepared and max(abs(joints.pan_deg), abs(joints.tilt_deg - self.config.initial_tilt_deg)) > self.config.settle_tolerance_deg:
+                raise ValueError("Experimental trigger requires the common prepared initial pose")
             self.reset_vision()
             self.reset_audio()
         except (OSError, ValueError) as error:
@@ -144,7 +163,26 @@ class Coordinator:
         self._clear_inputs(now)
         self._started_t = now
         self._last_tick = None
-        self._begin_move(now, joints, (0.0, self.config.initial_tilt_deg), homing=True)
+        if prepared:
+            self._start_acquisition(now, joints)
+        else:
+            self._begin_move(now, joints, (0.0, self.config.initial_tilt_deg), homing=True)
+
+    def _start_acquisition(self, now, joints):
+        if self.strategy == SearchStrategy.VISION_ONLY:
+            self._set_plan(fallback=False)
+            self._begin_move(now, joints, (clip(joints.pan_deg, self._sector), self.config.initial_tilt_deg))
+        else:
+            self._listen_started = now
+            self._transition(State.LISTEN, "ready_for_cue")
+            self._hold(now)
+
+    def _set_plan(self, *, fallback, center_deg=0.0):
+        self._plan = make_plan(self.strategy, self.search_policy, self.config.search_limits,
+                               self.hfov_deg, cue=self.accepted_cue,
+                               center_deg=center_deg, fallback=fallback)
+        self._sector = self._plan.sector
+        self._full_search = fallback or self.strategy == SearchStrategy.VISION_ONLY
 
     def stop(self, now: float) -> None:
         if not finite(now) or now < 0 or (self._last_tick is not None and now < self._last_tick):
@@ -156,6 +194,8 @@ class Coordinator:
 
     def _begin_move(self, now, joints, goal, *, homing=False):
         self._goal = goal
+        if not homing:
+            self._search_step += 1
         distance = max(abs(goal[0] - joints.pan_deg), abs(goal[1] - joints.tilt_deg))
         self._motion_deadline = now + distance / self.motion.config.slew_speed + self.config.motion_timeout_slack
         self._settled_since = None
@@ -216,6 +256,10 @@ class Coordinator:
             self._cue_history.clear()
             self._events.append("cue_rejected: invalid_stale_or_low_quality")
             return None
+        if not self.search_policy.accepts_uncertainty(cue):
+            self._cue_history.clear()
+            self._events.append("cue_rejected: missing_invalid_or_excessive_uncertainty")
+            return None
         pan = (cfg.audio_sign * cue.azimuth_deg + cfg.audio_offset_deg + 180) % 360 - 180
         if not cfg.search_limits[0] <= pan <= cfg.search_limits[1]:
             self._cue_history.clear()
@@ -229,7 +273,7 @@ class Coordinator:
             self._events.append("cue_rejected: inconsistent_directions")
             return None
         self.accepted_cue = cue
-        self._events.append("cue_accepted: development_uncertainty_not_required")
+        self._events.append("cue_accepted: shared_audio_gate")
         return pan  # Base-frame direction: NEVER add the current camera pan.
 
     def _move(self, now, joints):
@@ -240,9 +284,7 @@ class Coordinator:
                 self._settled_since = now
             if now - self._settled_since >= self.config.settle_seconds - 1e-9:
                 if self.state == State.HOMING:
-                    self._listen_started = now
-                    self._transition(State.LISTEN, "home_settled")
-                    self._hold(now)
+                    self._start_acquisition(now, joints)
                 else:
                     self.reset_vision()
                     self._observation = None
@@ -271,8 +313,7 @@ class Coordinator:
         self._observed.append((joints.pan_deg - self.hfov_deg / 2, joints.pan_deg + self.hfov_deg / 2))
         pan = next_scan_position(self._sector, self.hfov_deg, self._observed, joints.pan_deg)
         if pan is None and not self._full_search:
-            self._full_search = True
-            self._sector = self.config.search_limits
+            self._set_plan(fallback=True)
             self._events.append("fallback: remaining_full_sector")
             pan = next_scan_position(self._sector, self.hfov_deg, self._observed, joints.pan_deg)
         if pan is None:
@@ -297,6 +338,9 @@ class Coordinator:
                 self._hold(now)
             else:
                 self._receive_observation(now, observation, frame_size)
+                if cue is not None and self.state != State.LISTEN:
+                    self._events.append("cue_ignored: vision_only" if self.strategy == SearchStrategy.VISION_ONLY
+                                        else "cue_ignored: not_listening")
                 camera_age = now - (self._camera_frame_t if self._camera_frame_t is not None else self._epoch)
                 if self.state != State.TRACK and camera_age > self.config.observation_max_age + 1e-9:
                     self._fault(now, "camera_stream_stale")
@@ -309,13 +353,11 @@ class Coordinator:
                     self._hold(now)
                     pan = self._receive_cue(now, cue)
                     if pan is not None:
-                        lo, hi = self.config.search_limits
-                        self._sector = (max(lo, pan - self.config.cue_half_width_deg),
-                                        min(hi, pan + self.config.cue_half_width_deg))
-                        self._full_search = False
+                        self._set_plan(fallback=False, center_deg=pan)
                         self._begin_move(now, joints, (pan, self.config.initial_tilt_deg))
                     elif now - self._listen_started >= self.config.listen_timeout - 1e-9:
                         self._events.append("fallback: no_usable_cue")
+                        self._set_plan(fallback=True)
                         self._begin_move(now, joints, (clip(joints.pan_deg, self.config.search_limits), self.config.initial_tilt_deg))
                 elif self.state == State.SEARCH:
                     self._search(now, joints)
@@ -338,6 +380,7 @@ class Coordinator:
         snapshot = SystemSnapshot(float(now), self.state, self.reason, self._joints, self.motion.last_command,
                                   self.accepted_cue, self._observation, self._locked_id,
                                   now - self._observation.t_frame if self._observation else None,
-                                  self.stop_confirmed, tuple(self._events))
+                                  self.stop_confirmed, tuple(self._events), self.strategy,
+                                  self._plan, self._goal, self._search_step)
         self._events.clear()
         return snapshot

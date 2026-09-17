@@ -1,4 +1,4 @@
-"""A small FOV-aware development scan, not the final A/B/C evaluation planner."""
+"""Shared FOV-aware scan used by all acquisition strategies."""
 
 from math import ceil
 

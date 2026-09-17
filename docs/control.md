@@ -7,6 +7,12 @@ especially sections 5, 6 and 16. It uses existing M2 `AcousticCue` and M1
 fixtures are explicitly idealized. No physical acquisition/tracking performance,
 servo dynamics or calibration is established here.
 
+M4 extends this same coordinator with explicit A/B/C sector policies and a
+prepared-pose experiment trigger. The historical M3 runner below retains its
+development defaults. See [the M4 guide](experimental-prototype.md) for research
+protocols, shared cue validity, logging and freezing; its fixed-width setting
+supersedes the demo's ±15° when running experiments.
+
 ## Boundaries and ownership
 
 - `src/control/pantilt.py`: `PanTiltTarget(t, pan_deg, tilt_deg, mode)`,
@@ -18,6 +24,8 @@ servo dynamics or calibration is established here.
   input freshness/identity checks, acquisition/loss timers and `SystemSnapshot`.
 - `src/integration/search.py`: a small development scan using a supplied HFOV,
   with overlapping stops and already-observed view exclusion.
+- `src/integration/strategies.py`: shared A/B/C initial-sector selection; the
+  existing scan and controller execute all policies.
 - `src/integration/simulate.py`: deterministic scenarios using the real M2
   estimator and M1 `TargetSelector`. It produces JSON/CSV evidence, not media.
 
@@ -148,7 +156,9 @@ coordinator.stop(shutdown_time)     # Put this in the application's finally bloc
 `SystemSnapshot` reports state/reason, feedback, last motion command, accepted
 cue, latest input observation, locked target ID, observation age, stop status and
 events generated during that tick. The latest input can be stale/invalid; display
-its age and state rather than treating it as a new observation. `command=None`
+its age and state rather than treating it as a new observation. M4 also reports
+the strategy, sector/grid plan, current viewpoint goal and search-step number. Use
+these to distinguish planned views from views actually reached. `command=None`
 after a stop means the old motion reference has been discarded. A successful
 adapter `stop()` confirms its stop operation; this is not a measured zero-velocity
 certificate. Failure sets `stop_confirmed=False` and latches a fault.

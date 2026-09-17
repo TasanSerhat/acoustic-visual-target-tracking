@@ -1,0 +1,11 @@
+# M4 SIMULATION MECHANICS ONLY. No tuned scientific baseline or calibration.
+shared_profile: control_simulation.yaml
+search:
+  fixed_half_width_deg: 30.0  # Illustrative global B width; select later on development data.
+  require_uncertainty: true  # Same validity policy for B and C.
+  max_uncertainty_deg: 60.0
+  adaptive_extent:
+    scale: 1.0
+    margin_deg: 0.0
+    minimum_deg: 0.0
+    maximum_deg: 60.0
