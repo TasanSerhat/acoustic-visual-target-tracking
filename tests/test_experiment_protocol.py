@@ -65,6 +65,14 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.freeze()
 
+    def test_selection_provenance_and_calibration_hash_types_are_validated(self):
+        for ids, note in (("run-id", "note"), ([1], "note"), (["run"], None), ([], "note")):
+            with self.subTest(ids=ids, note=note), self.assertRaises(ValueError):
+                freeze_protocol(self.path / "bad.json", self.protocol, phase=Phase.DEVELOPMENT,
+                                source_run_ids=ids, selection_note=note)
+        with self.assertRaises(ValueError):
+            replace(self.protocol, calibration_sha256=123)
+
     def test_cli_development_selection_freeze_and_simulated_evaluation(self):
         freeze = self.path / "selected.json"
         args = ["simulate", "--scenario", "accurate_small", "--fixed-half-width", "24",

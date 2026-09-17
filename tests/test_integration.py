@@ -280,6 +280,33 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(h.result.state, State.FAULT)
         self.assertFalse(h.result.stop_confirmed)
 
+    def test_failed_listen_stop_cannot_be_overridden_by_cue_or_fallback(self):
+        for use_cue in (True, False):
+            with self.subTest(use_cue=use_cue):
+                h = Harness()
+                if use_cue:
+                    for _ in range(2):
+                        h.step(cue=h.cue())
+                else:
+                    deadline = h.now + h.coordinator.config.listen_timeout
+                    while h.now < deadline - 0.05 - 1e-9:
+                        h.step()
+                with patch.object(h.motor, "stop", side_effect=OSError("stop delivery failed")):
+                    h.step(cue=h.cue() if use_cue else None)
+                self.assertEqual(h.result.state, State.FAULT)
+                self.assertIsNone(h.result.accepted_cue)
+                self.assertEqual(h.step().state, State.FAULT)
+
+    def test_failed_stop_at_loss_deadline_remains_fault(self):
+        h = Harness()
+        h.acquire()
+        while h.now - h.coordinator._last_valid_t < 0.95 - 1e-9:
+            h.step()
+        with patch.object(h.motor, "stop", side_effect=OSError("stop delivery failed")):
+            h.step()
+        self.assertEqual(h.result.state, State.FAULT)
+        self.assertFalse(h.result.stop_confirmed)
+
     def test_reset_callback_exception_stops_before_propagating(self):
         h = Harness()
         h.coordinator.stop(h.now)

@@ -72,14 +72,14 @@ class Trial:
 
     def __enter__(self):
         self.run.begin(self.trial_id)
-        self._emit("trial_start", condition=self.condition, acquisition_timeout=self.run.protocol.integration.acquisition_timeout)
         try:
+            self._emit("trial_start", condition=self.condition, acquisition_timeout=self.run.protocol.integration.acquisition_timeout)
             joints = self.coordinator.motion.read_state(self.now)
             self._measure_pan(joints)
             self._emit("initial_feedback", joints=joints)
             self.coordinator.start(self.now, prepared=True)
-        except Exception as error:
-            self.finish(error=f"start_error: {error}")
+        except BaseException as error:
+            self.__exit__(type(error), error, error.__traceback__)
             raise
         return self
 
@@ -177,4 +177,9 @@ class Trial:
         return self.summary
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self.finish(error=f"{exc_type.__name__}: {exc_value}" if exc_type else None)
+        try:
+            self.finish(error=f"{exc_type.__name__}: {exc_value}" if exc_type else None)
+        except BaseException as cleanup_error:
+            if exc_value is None:
+                raise
+            exc_value.add_note(f"Trial cleanup also failed: {cleanup_error}")

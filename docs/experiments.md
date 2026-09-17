@@ -2,6 +2,17 @@
 
 For each experiment, record the date, purpose, setup and conditions, procedure, measured results, and limitations. Keep planned values separate from actual measurements.
 
+## 2026-09-17 — Pre-hardware hardening validation
+
+The [readiness review](pre-hardware-review.md) records the audit, corrections,
+exact validation conditions and remaining physical work. The revised suite
+discovers 181 tests (180 pass, one normal opt-in skip); separate CPU inference,
+strict CPU-only CI, 1,200 synthetic acoustic trials, 12 M3 scenarios and 63 M4
+development/timeout/frozen-replay attempts were checked. Generated records remain
+under ignored `runs/readiness/prehardware-20260917/`. These results establish
+software behavior, not physical accuracy, calibrated uncertainty or C superiority.
+The historical milestone results below remain unchanged.
+
 ## 2026-09-16 — Visual subsystem functional smoke and file replay
 
 Purpose: verify local person detection, persistent BoT-SORT IDs, target observation validity, reset behavior, saved media, and runtime reporting. These are software checks; no project camera, microphone array, or pan-tilt hardware was involved.

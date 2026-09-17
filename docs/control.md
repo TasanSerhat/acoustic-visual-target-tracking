@@ -162,6 +162,8 @@ these to distinguish planned views from views actually reached. `command=None`
 after a stop means the old motion reference has been discarded. A successful
 adapter `stop()` confirms its stop operation; this is not a measured zero-velocity
 certificate. Failure sets `stop_confirmed=False` and latches a fault.
+This also applies at cue acceptance, listen fallback and the visual-loss deadline:
+a failed hold cannot be overwritten by a search or loss transition in that tick.
 
 A runnable in-memory example without external fixtures:
 

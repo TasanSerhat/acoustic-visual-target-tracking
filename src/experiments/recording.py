@@ -44,7 +44,7 @@ class ExperimentRun:
                 raise ValueError("Software differs from frozen protocol; use a new development protocol")
         if self.phase == Phase.EVALUATION and frozen is None:
             raise ValueError("Evaluation requires a frozen development/calibration protocol")
-        self.run_id = run_id or uuid4().hex
+        self.run_id = uuid4().hex if run_id is None else run_id
         if not isinstance(self.run_id, str) or not self.run_id.strip():
             raise ValueError("run_id must be nonempty")
         self.output = Path(output)
@@ -57,17 +57,25 @@ class ExperimentRun:
                          "protocol": self.protocol.to_dict(), "protocol_sha256": self.protocol_sha256,
                          "frozen_protocol": frozen, "software": software,
                          "status": "running"}
-        self._write_metadata()
-        self._events = (self.output / "events.jsonl").open("x")
-        self._trials = (self.output / "trials.csv").open("x", newline="")
         self._writer = None
         self._ids = set()
         self._active = set()
         self.trials = []
         self.closed = False
+        self._events = self._trials = None
+        try:
+            self._write_metadata()
+            self._events = (self.output / "events.jsonl").open("x")
+            self._trials = (self.output / "trials.csv").open("x", newline="")
+        except BaseException as error:
+            self.__exit__(type(error), error, error.__traceback__)
+            raise
 
     def _write_metadata(self):
-        (self.output / "run.json").write_text(json.dumps(self.metadata, indent=2, allow_nan=False) + "\n")
+        # A failed update must not truncate the previous provenance record.
+        temporary = self.output / "run.json.tmp"
+        temporary.write_text(json.dumps(self.metadata, indent=2, allow_nan=False) + "\n")
+        temporary.replace(self.output / "run.json")
 
     def begin(self, trial_id: str):
         if self.closed or self.protocol.sha256 != self.protocol_sha256:
@@ -82,15 +90,19 @@ class ExperimentRun:
     def emit(self, record: dict):
         if self.closed:
             raise ValueError("Run is closed")
-        row = {"schema_version": 1, "run_id": self.run_id, "phase": str(self.phase),
-               "data_kind": self.protocol.data_kind, **record}
+        row = {**record, "schema_version": 1, "run_id": self.run_id, "phase": str(self.phase),
+               "data_kind": self.protocol.data_kind}
         self._events.write(json.dumps(json_record(row), allow_nan=False) + "\n")
+        if record.get("type") == "trial_start":
+            self._events.flush()
+            self.metadata["incomplete_trials"] = sorted(self._active)
+            self._write_metadata()
 
     def complete(self, row: dict):
         if row["trial_id"] not in self._active:
             raise ValueError("Trial has not started or already finished")
-        row = {"run_id": self.run_id, "phase": str(self.phase), "data_kind": self.protocol.data_kind,
-               "protocol_sha256": self.protocol_sha256, **row}
+        row = {**row, "run_id": self.run_id, "phase": str(self.phase), "data_kind": self.protocol.data_kind,
+               "protocol_sha256": self.protocol_sha256}
         self.emit({"type": "trial_end", **row})
         if self._writer is None:
             self._writer = csv.DictWriter(self._trials, fieldnames=list(row))
@@ -105,10 +117,27 @@ class ExperimentRun:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self._events.close()
-        self._trials.close()
+        if self.closed:
+            return
+        failures = []
+        for stream in (self._events, self._trials):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception as error:
+                    failures.append(error)
         self.closed = True
-        self.metadata.update(status="error" if exc_type or self._active else "complete",
+        self.metadata.update(status="error" if exc_type or self._active or failures else "complete",
                              completed_trials=len(self.trials), incomplete_trials=sorted(self._active),
-                             error=str(exc_value) if exc_value else None)
-        self._write_metadata()
+                             error=str(exc_value) if exc_value is not None else None,
+                             recording_errors=[str(error) for error in failures])
+        try:
+            self._write_metadata()
+        except Exception as error:
+            failures.append(error)
+        if failures:
+            if exc_value is not None:
+                for error in failures:
+                    exc_value.add_note(f"Run cleanup also failed: {error}")
+            else:
+                raise failures[0]

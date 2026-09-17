@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.audio.processor import AcousticCue
 from src.control.pantilt import JointState, SimulatedPanTilt
@@ -148,6 +148,52 @@ class TrialFailureTests(unittest.TestCase):
             self.assertIn("producer failed", run.trials[0]["failure_reason"])
             self.assertTrue(run.trials[0]["exit_stop_confirmed"])
             self.assertEqual(motor.target.mode, "hold")
+
+    def test_recording_failure_at_start_attempts_stop_and_preserves_original_error(self):
+        motor = self.motor()
+        with self.assertRaisesRegex(OSError, "disk full") as raised:
+            with ExperimentRun(self.path, self.p, phase=Phase.DEVELOPMENT) as run:
+                with patch.object(run, "emit", side_effect=OSError("disk full")), \
+                        patch.object(motor, "stop", wraps=motor.stop) as stop:
+                    with self.trial(run, motor):
+                        self.fail("Trial must not start without recording")
+        stop.assert_called_once()
+        self.assertIn("Trial cleanup also failed", raised.exception.__notes__[0])
+        meta = json.loads((self.path / "run.json").read_text())
+        self.assertEqual(meta["status"], "error")
+        self.assertEqual(meta["incomplete_trials"], ["trial"])
+
+    def test_run_closes_both_streams_and_keeps_primary_exception_on_close_failure(self):
+        run = ExperimentRun(self.path, self.p, phase=Phase.DEVELOPMENT)
+        stream = run._events
+        def fail_after_close():
+            stream.close()
+            raise OSError("flush failed")
+        run._events = Mock(close=Mock(side_effect=fail_after_close))
+        with self.assertRaisesRegex(RuntimeError, "producer failed") as raised:
+            with run:
+                raise RuntimeError("producer failed")
+        self.assertTrue(run._trials.closed)
+        self.assertTrue(run.closed)
+        self.assertIn("flush failed", raised.exception.__notes__[0])
+        meta = json.loads((self.path / "run.json").read_text())
+        self.assertEqual(meta["recording_errors"], ["flush failed"])
+        self.assertEqual(meta["error"], "producer failed")
+
+    def test_close_failure_without_other_error_is_not_reported_as_success(self):
+        with self.assertRaisesRegex(OSError, "flush failed"):
+            with ExperimentRun(self.path, self.p, phase=Phase.DEVELOPMENT) as run:
+                run._events.close()
+                run._events = Mock(close=Mock(side_effect=OSError("flush failed")))
+        self.assertTrue(run._trials.closed)
+        self.assertEqual(json.loads((self.path / "run.json").read_text())["status"], "error")
+
+    def test_record_cannot_override_run_provenance(self):
+        with ExperimentRun(self.path, self.p, phase=Phase.DEVELOPMENT) as run:
+            run.emit({"type": "fixture", "run_id": "wrong", "phase": "evaluation", "data_kind": "physical"})
+        row = json.loads((self.path / "events.jsonl").read_text())
+        self.assertEqual((row["run_id"], row["phase"], row["data_kind"]),
+                         (run.run_id, "development", "simulation"))
 
     def test_common_prepared_pose_is_checked_and_start_failure_is_recorded(self):
         with ExperimentRun(self.path, self.p, phase=Phase.DEVELOPMENT) as run:
