@@ -1,122 +1,101 @@
-"""Check target acquisition and the explicit-reset identity contract."""
+"""Check angle-space world projection and single-target tracking contracts (v1.4.3)."""
 
 import unittest
 from dataclasses import FrozenInstanceError
+from math import radians, tan
 
-from src.vision.target import Detection, TargetSelector
-
-
-def detection(track_id: int | None, confidence: float = 0.8) -> Detection:
-    return Detection((10.0, 20.0, 30.0, 60.0), confidence, 0, track_id)
+from src.vision.target import AngleSpaceTracker, Detection, bbox_to_angles
 
 
-class TargetSelectorTests(unittest.TestCase):
+FRAME_SIZE = (1920, 1080)
+HFOV = 70.0
+VFOV = 43.0
+
+
+def box_at_angles(target_bearing: float, target_elev: float, pan: float = 0.0, tilt: float = 0.0, conf: float = 0.85) -> Detection:
+    x_n = tan(radians(target_bearing - pan)) / tan(radians(HFOV / 2.0))
+    y_n = tan(radians(target_elev - tilt)) / tan(radians(VFOV / 2.0))
+    u = FRAME_SIZE[0] * (1.0 + x_n) / 2.0
+    v = FRAME_SIZE[1] * (1.0 - y_n) / 2.0
+    return Detection((u - 25.0, v - 25.0, u + 25.0, v + 25.0), conf, 0)
+
+
+class AngleSpaceTrackerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.selector = TargetSelector()
+        self.tracker = AngleSpaceTracker(lock_frames=3, hfov_deg=HFOV, vfov_deg=VFOV, angle_gate_deg=10.0)
 
-    def update(self, frame_id: int, *detections: Detection):
-        return self.selector.update(
-            detections,
-            frame_id=frame_id,
-            t_frame=100.0 + frame_id,
-            t_result=100.02 + frame_id,
-        )
+    def test_bbox_to_angles_center_and_camera_pan_invariance(self) -> None:
+        # Center box at pan=+20, tilt=+5 maps directly to (20, 5).
+        b, e = bbox_to_angles((940, 520, 980, 560), FRAME_SIZE, pan_at_frame_deg=20.0, tilt_at_frame_deg=5.0,
+                              hfov_deg=HFOV, vfov_deg=VFOV)
+        self.assertAlmostEqual(b, 20.0, places=6)
+        self.assertAlmostEqual(e, 5.0, places=6)
+        # Same world target at bearing=25, elev=4 viewed from two different camera pan angles maps to same world angles!
+        d1 = box_at_angles(25.0, 4.0, pan=10.0, tilt=0.0)
+        d2 = box_at_angles(25.0, 4.0, pan=30.0, tilt=2.0)
+        b1, e1 = bbox_to_angles(d1.bbox, FRAME_SIZE, pan_at_frame_deg=10.0, tilt_at_frame_deg=0.0, hfov_deg=HFOV, vfov_deg=VFOV)
+        b2, e2 = bbox_to_angles(d2.bbox, FRAME_SIZE, pan_at_frame_deg=30.0, tilt_at_frame_deg=2.0, hfov_deg=HFOV, vfov_deg=VFOV)
+        self.assertAlmostEqual(b1, 25.0, places=5)
+        self.assertAlmostEqual(b2, 25.0, places=5)
+        self.assertAlmostEqual(e1, 4.0, places=5)
+        self.assertAlmostEqual(e2, 4.0, places=5)
 
-    def test_three_consecutive_observations_confirm_target(self) -> None:
-        for frame_id in (0, 1):
-            result = self.update(frame_id, detection(7))
-            self.assertFalse(result.valid)
-            self.assertIsNone(result.target_id)
-            self.assertIsNone(result.bbox)
-            self.assertIsNone(result.confidence)
-
-        result = self.update(2, detection(7))
-        self.assertTrue(result.valid)
-        self.assertEqual(result.target_id, 7)
-        self.assertEqual(result.bbox, (10.0, 20.0, 30.0, 60.0))
-        self.assertEqual(result.confidence, 0.8)
-        self.assertEqual((result.frame_id, result.t_frame, result.t_result), (2, 102.0, 102.02))
+    def test_three_consecutive_frames_confirm_even_while_camera_slews(self) -> None:
+        # Camera slews 0 -> 10 -> 20 deg while target stays fixed at world bearing +15 deg!
+        for frame_id, pan in enumerate((0.0, 10.0, 20.0)):
+            det = box_at_angles(15.0, 3.0, pan=pan, tilt=0.0)
+            obs = self.tracker.update([det], frame_id=frame_id, t_frame=1.0 + frame_id * 0.1,
+                                      t_result=1.02 + frame_id * 0.1, frame_size=FRAME_SIZE,
+                                      pan_at_frame_deg=pan, tilt_at_frame_deg=0.0)
+            self.assertEqual(obs.valid, frame_id == 2)
+        self.assertEqual(obs.target_id, 1)
+        self.assertAlmostEqual(obs.target_bearing_deg, 15.0, places=4)
+        self.assertAlmostEqual(obs.target_elevation_deg, 3.0, places=4)
+        self.assertEqual(obs.pan_at_frame_deg, 20.0)
         with self.assertRaises(FrozenInstanceError):
-            result.valid = False
+            obs.valid = False
 
-    def test_empty_frame_interrupts_acquisition(self) -> None:
-        self.update(0, detection(7))
-        self.update(1, detection(7))
-        self.assertFalse(self.update(2).valid)
-        self.assertFalse(self.update(3, detection(7)).valid)
-        self.assertFalse(self.update(4, detection(7)).valid)
-        self.assertTrue(self.update(5, detection(7)).valid)
+    def test_empty_frame_or_frame_gap_interrupts_confirmation(self) -> None:
+        det = box_at_angles(10.0, 0.0)
+        self.tracker.update([det], frame_id=0, t_frame=0.0, t_result=0.02, frame_size=FRAME_SIZE)
+        self.tracker.update([det], frame_id=1, t_frame=0.1, t_result=0.12, frame_size=FRAME_SIZE)
+        self.assertFalse(self.tracker.update([], frame_id=2, t_frame=0.2, t_result=0.22, frame_size=FRAME_SIZE).valid)
+        self.assertFalse(self.tracker.update([det], frame_id=3, t_frame=0.3, t_result=0.32, frame_size=FRAME_SIZE).valid)
+        self.assertFalse(self.tracker.update([det], frame_id=4, t_frame=0.4, t_result=0.42, frame_size=FRAME_SIZE).valid)
+        self.assertTrue(self.tracker.update([det], frame_id=5, t_frame=0.5, t_result=0.52, frame_size=FRAME_SIZE).valid)
 
-    def test_gaps_and_duplicate_frame_ids_restart_confirmation(self) -> None:
-        for interrupted_frame in (1, 8):
-            with self.subTest(interrupted_frame=interrupted_frame):
-                self.selector.reset()
-                self.update(0, detection(7))
-                self.update(1, detection(7))
-                self.assertFalse(self.update(interrupted_frame, detection(7)).valid)
-                self.assertFalse(self.update(interrupted_frame + 1, detection(7)).valid)
-                self.assertTrue(self.update(interrupted_frame + 2, detection(7)).valid)
-
-    def test_candidate_persists_while_present_despite_stronger_competitor(self) -> None:
-        self.update(0, detection(7, 0.8), detection(2, 0.7))
-        self.update(1, detection(7, 0.6), detection(2, 0.99))
-        result = self.update(2, detection(7, 0.5), detection(2, 0.99))
-        self.assertEqual(result.target_id, 7)
-
-    def test_missing_candidate_restarts_with_another_track(self) -> None:
-        self.update(0, detection(7))
-        self.update(1, detection(7))
-        self.assertFalse(self.update(2, detection(2)).valid)
-        self.assertFalse(self.update(3, detection(2)).valid)
-        self.assertEqual(self.update(4, detection(2)).target_id, 2)
-
-    def test_equal_confidence_chooses_lowest_id_independent_of_order(self) -> None:
-        for ids in ((7, 2), (2, 7)):
-            with self.subTest(ids=ids):
-                selector = TargetSelector(lock_frames=1)
-                result = selector.update(
-                    [detection(track_id) for track_id in ids],
-                    frame_id=0,
-                    t_frame=0.0,
-                    t_result=0.02,
-                )
-                self.assertEqual(result.target_id, 2)
-
-    def test_untracked_boxes_cannot_confirm_a_target(self) -> None:
-        for frame_id in range(5):
-            result = self.update(frame_id, detection(None, 0.99))
-            self.assertFalse(result.valid)
-            self.assertIsNone(result.target_id)
-
-    def test_disappearance_retains_id_without_stale_box_or_switch(self) -> None:
-        for frame_id in range(3):
-            self.update(frame_id, detection(7))
-        for frame_id in range(3, 8):
-            result = self.update(frame_id, detection(2, 0.99))
-            self.assertEqual(result.target_id, 7)
-            self.assertFalse(result.valid)
-            self.assertIsNone(result.bbox)
-            self.assertIsNone(result.confidence)
-
-        current_box = Detection((30.0, 40.0, 50.0, 80.0), 0.7, 0, 7)
-        recovered = self.update(8, current_box, detection(2, 0.99))
+    def test_locked_target_never_switches_to_out_of_gate_distractor_or_emits_stale_box(self) -> None:
+        target_det = box_at_angles(10.0, 0.0, conf=0.8)
+        for fid in range(3):
+            res = self.tracker.update([target_det], frame_id=fid, t_frame=fid * 0.1, t_result=fid * 0.1 + 0.02, frame_size=FRAME_SIZE)
+        locked_id = res.target_id
+        distractor = box_at_angles(-15.0, 0.0, conf=0.99)
+        for fid in range(3, 6):
+            missed = self.tracker.update([distractor], frame_id=fid, t_frame=fid * 0.1, t_result=fid * 0.1 + 0.02, frame_size=FRAME_SIZE)
+            self.assertFalse(missed.valid)
+            self.assertEqual(missed.target_id, locked_id)
+            self.assertIsNone(missed.bbox)
+            self.assertIsNone(missed.target_bearing_deg)
+        recovered = self.tracker.update([target_det, distractor], frame_id=6, t_frame=0.6, t_result=0.62, frame_size=FRAME_SIZE)
         self.assertTrue(recovered.valid)
-        self.assertEqual(recovered.target_id, 7)
-        self.assertEqual(recovered.bbox, current_box.bbox)
+        self.assertEqual(recovered.target_id, locked_id)
+        self.assertAlmostEqual(recovered.target_bearing_deg, 10.0, places=4)
 
-    def test_reset_allows_new_target_and_restarts_confirmation(self) -> None:
-        for frame_id in range(3):
-            self.update(frame_id, detection(7))
-        self.selector.reset()
-        self.assertFalse(self.update(0, detection(2)).valid)
-        self.assertFalse(self.update(1, detection(2)).valid)
-        self.assertEqual(self.update(2, detection(2)).target_id, 2)
+    def test_reset_allows_locking_new_target(self) -> None:
+        d1 = box_at_angles(10.0, 0.0)
+        for fid in range(3):
+            self.tracker.update([d1], frame_id=fid, t_frame=fid * 0.1, t_result=fid * 0.1 + 0.01, frame_size=FRAME_SIZE)
+        self.tracker.reset()
+        d2 = box_at_angles(-12.0, 2.0)
+        for fid in range(3):
+            res = self.tracker.update([d2], frame_id=fid, t_frame=fid * 0.1, t_result=fid * 0.1 + 0.01, frame_size=FRAME_SIZE)
+        self.assertTrue(res.valid)
+        self.assertAlmostEqual(res.target_bearing_deg, -12.0, places=4)
 
-    def test_invalid_confirmation_counts_are_rejected(self) -> None:
-        for value in (0, -1, 1.5, True, None, "3"):
-            with self.subTest(value=value):
-                with self.assertRaisesRegex(ValueError, "positive integer"):
-                    TargetSelector(lock_frames=value)
+    def test_invalid_init_params_rejected(self) -> None:
+        for val in (0, -1, 1.5, True, "3"):
+            with self.subTest(val=val), self.assertRaises(ValueError):
+                AngleSpaceTracker(lock_frames=val)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

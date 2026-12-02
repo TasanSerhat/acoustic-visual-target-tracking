@@ -1,4 +1,4 @@
-"""Sequential file replay, OpenCV rendering, and small local run records."""
+"""Sequential file replay, OpenCV rendering, and small local run records (v1.4.3)."""
 
 import json
 import math
@@ -20,7 +20,7 @@ from .processor import FrameResult, VisionProcessor
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 VIDEO_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg"}
-WINDOW = "Person detection and tracking"
+WINDOW = "Visual detection and angle-space tracking"
 
 
 def installed_version(name: str) -> str | None:
@@ -83,12 +83,14 @@ def annotate(frame: np.ndarray, result: FrameResult, *, label: str, device: str)
     """Draw only this frame's boxes, without mutating the caller's input."""
     canvas = frame.copy()
     for detection in result.detections:
-        locked = result.target.valid and detection.track_id == result.target.target_id
+        locked = result.target.valid and detection.track_id == result.target.target_id and detection.bbox == result.target.bbox
         color = (0, 220, 255) if locked else (70, 220, 70)
         x1, y1, x2, y2 = (int(round(v)) for v in detection.bbox)
         cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
         identity = f" ID {detection.track_id}" if detection.track_id is not None else ""
-        text = f"{label}{identity} {detection.confidence:.2f}" + (" TARGET" if locked else "")
+        bearing_txt = (f" {result.target.target_bearing_deg:+.1f}deg"
+                       if locked and result.target.target_bearing_deg is not None else "")
+        text = f"{label}{identity} {detection.confidence:.2f}{bearing_txt}" + (" TARGET" if locked else "")
         cv2.putText(canvas, text, (max(0, x1), max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
     status = f"frame {result.frame_id} | {device} | {result.processing_ms:.1f} ms processing"
     cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 27), (25, 25, 25), -1)
@@ -120,14 +122,13 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
     failure = None
     preview_wait_seconds = 0.0
     try:
-        preview, _ = media.read()  # Validate the media before loading the model or creating outputs.
+        preview, _ = media.read()
         height, width = preview.shape[:2]
         output_size = (width + width % 2, height + height % 2)
         if not media.is_image and save_media and media.fps is None:
             raise ValueError("Video has no valid FPS metadata; use --no-save-media to process it without encoding")
         processor = VisionProcessor(config, device=device, tracking=not media.is_image)
         warmup_seconds = processor.warmup(preview)
-        # Reopen after warmup: the first measured frame gets a real read-completion timestamp.
         media.close()
         media = FileInput(source)
         startup_seconds = perf_counter() - started
@@ -213,10 +214,10 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
             loop_seconds = perf_counter() - loop_start - preview_wait_seconds if loop_start is not None else None
             summary = {
                 "status": status, "error": failure, "source": str(media.source),
-                "mode": "detect" if media.is_image else "track",
+                "mode": "detect" if media.is_image else "track_angle_space",
                 "device": processor.device, "device_name": processor.device_name,
-                "versions": {name: installed_version(name) for name in ("ultralytics", "torch", "opencv-python", "numpy", "lap")},
-                "config": {**asdict(config), "model": str(config.model), "tracker": str(config.tracker)},
+                "versions": {name: installed_version(name) for name in ("ultralytics", "torch", "opencv-python", "numpy")},
+                "config": {**asdict(config), "model": str(config.model)},
                 "class_id": processor.class_id, "source_fps": media.fps,
                 "source_reported_frames": media.expected_frames, "source_size": [width, height],
                 "saved_video_size": list(output_size) if writer is not None else None,
@@ -229,7 +230,7 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
                 "loop_seconds": loop_seconds, "loop_fps": frames / loop_seconds if loop_seconds else None,
                 "cleanup_errors": [str(error) for error in cleanup_errors],
                 "preview_wait_seconds": preview_wait_seconds,
-                "timing_scope": "One warmup frame excluded. Processing includes detector, tracker and observation conversion; loop also includes decode, logging, optional drawing/encoding/display and cleanup, excluding time waiting for a key on still images. Startup includes warmup/model loading.",
+                "timing_scope": "One warmup frame excluded. Processing includes full-frame YOLO detection and angle-space single-target association.",
                 "save_media": save_media, "show": show, "output": str(output),
             }
             try:

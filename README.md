@@ -1,241 +1,143 @@
-# Acoustic-Visual Target Tracking
+# Acoustic-Visual Drone Detection and Tracking System
 
-Computer Engineering capstone project.
+*Akustik Yön Kestirimi ve Görsel Algılama Tabanlı Drone Tespit ve Takip Sistemi*
 
-The project aims to develop an acoustic-direction-assisted visual target detection and tracking system.
+Computer Engineering capstone and TÜBİTAK 2209-A research project (Erzurum Teknik Üniversitesi).
 
-The system will use acoustic direction estimation to guide an active pan-tilt camera toward an approximate target direction. Visual detection and tracking will then take over.
+A single-laptop local prototype that combines **drone audio classification** and **4-microphone GCC-PHAT direction-of-arrival (DOA)** estimation to orient an active pan-tilt camera toward a drone target, followed by **full-frame YOLO11 detection** and **angle-space single-target tracking**.
 
-## Current Status
+## System Overview ([Technical Design v1.4.3](docs/akustik_gorsel_takip_teknik_tasarim_v1_4_3.docx))
 
-M1–M4 are feature-complete for the pre-hardware phase. Start with the
-[project handbook](docs/handbook.md) for setup, daily commands, run inspection,
-demonstrations, protocol freezing and the physical bring-up checklist.
-The [readiness review](docs/pre-hardware-review.md) records the hardening findings,
-validation evidence and remaining limitations.
+| Area | Approved v1.4.3 Architecture |
+| --- | --- |
+| Compute & OS | Ryzen 5 8645HS + RTX 4060 laptop · Native Ubuntu 24.04 LTS · School lab RTX 5070 for offline training only |
+| Audio | Seeed ReSpeaker Mic Array v2.0 · 6-ch 16 kHz raw firmware (raw ch 1–4 only) · Log-Mel 2D CNN + 6-pair GCC-PHAT 2D LS |
+| Vision | A4Tech PK-925H USB 2.0 UVC (1080p/30 MJPEG) · Full-frame `imgsz=960` · YOLO11n person (early pipeline) → YOLO11m→YOLO11n distilled drone student (final) · Angle-space single-target tracker |
+| Pan-Tilt & Safety | 2 × Waveshare ST3215 12 V bus servos + Bus Servo Adapter (A) (CH343 USB-serial direct) · 12 V 5 A supply + physical cutoff switch + inline fuse · No ESP32/MCU |
+| Search Modes | **Mode A (`VISION_ONLY`)** systematic visual scan vs **Mode B (`AUDIO_GUIDED`)** CNN + DOA cue + fixed `h=15°` local search with full-sector fallback |
+| UI & Logging | Single OpenCV HighGUI window · Local `metadata.json`, `telemetry.csv`, `events.jsonl`, `trials.csv`, `video_frames.csv`, optional `audio.wav` / `video.avi` |
+
+> **Important boundary:** Person + speaker is only the early pipeline integration scenario; the final target is controlled drone detection and tracking. No physical microphone, camera, or servo hardware has been measured yet — all default values in `configs/calibration.yaml` are uncalibrated placeholders (`calibrated: false`).
+
+## Repository Structure
+
+```text
+configs/                 # system, calibration, person, drone, training & simulation YAML profiles
+src/
+  main.py                # Unified local application entrypoint (live mode + --dry-run)
+  audio/                 # ReSpeaker capture, 4-mic GCC-PHAT DOA, Log-Mel 2D CNN classifier, synthetic validation
+  vision/                # A4Tech UVC latest-frame capture, full-frame YOLO11, angle-space tracker, file replay
+  control/               # Waveshare ST3215 / Adapter (A) driver, servo telemetry, encoder history, bearing P control
+  integration/           # Mode A / Mode B state machine, FOV-aware scanner, deterministic scenarios
+  logging_io/            # Bounded-queue session recorder (CSV/JSONL/WAV/video)
+  experiments/           # Shared Mode A/B protocol, freezing, trial runner, log inspector
+  ui/                    # Single-window OpenCV live monitor and read-only replay viewer
+scripts/                 # setup.sh, check_devices.py, calibration, dataset prep, audio/vision training, A/B stats
+docs/                    # Research design, subsystem docs, training guide, literature, handbook
+docs/hardware/           # Wiring & power safety, calibration checklist, ST3215 serial bus protocol
+tests/                   # Hardware-independent unit & regression test suite
+models/                  # Local model weights (Git-ignored)
+data/                    # Local audio/vision datasets and calibration recordings (Git-ignored)
+runs/                    # Local experiment & training outputs (Git-ignored)
+```
+
+## Quick Start
+
+### 1. Environment Setup (Python 3.12)
+
+On the reference Ubuntu 24.04 machine:
+
+```bash
+bash scripts/setup.sh
+source .venv/bin/activate
+```
+
+Verify the environment and run all hardware-independent tests:
 
 ```bash
 python3 scripts/project.py preflight
 python3 scripts/project.py test
-python3 scripts/project.py readiness --vision-source data/test.jpg
+python3 scripts/project.py main --config configs/system.yaml --dry-run
 ```
 
-The dispatcher uses the active virtual environment or `.venv`; it never installs
-packages. `readiness` explicitly reports omitted CPU-CI/inference checks. A small
-OpenCV UI replays M4 logs (`project.py ui RUN_DIRECTORY`); `--render NEW.png`
-works headlessly. Simulated observations are labeled schematics, not camera video.
+### 2. Offline Verification (No Physical Hardware Required)
 
-The first visual subsystem supports person detection in local images and person tracking in prerecorded videos. It uses local YOLO11n weights and BoT-SORT, selects CUDA when available, and saves annotated media and runtime measurements.
-
-M2 adds a reusable acoustic subsystem: six-channel synthetic signals, pairwise GCC-PHAT delays, azimuth estimation, diagnostic quality components, and rate-limited `AcousticCue` outputs. Quantitative synthetic validation covers multiple directions and noise levels; it does not establish real UMA-8 accuracy.
-
-M3 connects those output contracts through a reusable control/integration layer:
-acoustic cueing, FOV-based search, visual P centering, freshness checks, temporary
-loss, terminal loss and stopping. A simulated pan-tilt and ideal camera fixture
-exercise the closed loop on a virtual clock; their behavior is not measured
-Waveshare/ST3215 or Arducam performance.
-
-Physical camera/microphone capture, the Waveshare serial adapter, and
-quality-to-uncertainty calibration are not implemented yet. Person detection is
-the development baseline; the final drone detector requires separate training
-and validation. The final held-out physical A/B/C evaluation remains future work.
-
-M4 adds A/B/C acquisition strategies using the same control and vision-selection
-path, phase-labelled trial records, and a frozen-protocol workflow. Deterministic
-comparisons use injected acoustic uncertainty and ideal camera/motor fixtures;
-they validate experiment mechanics, not adaptive superiority or physical accuracy.
-
-Research questions, experimental strategies, metrics, and claim boundaries are
-defined in the [research design](docs/research-design.md). A concise summary of
-the closest prior art is available in the [literature review](docs/literature.md).
-
-## Technical Design
-
-The approved system and hardware architecture is defined in
-[technical design v1.2](docs/akustik_gorsel_takip_teknik_tasarim_v1_2.docx).
-
-## Development Environment
-
-- Python 3.12
-- x86 laptop as the main compute platform
-- Native Ubuntu 24.04 as the reference physical integration environment
-- Git / GitHub
-
-Hardware integration will be performed later on a native Ubuntu reference machine.
-
-## Run the visual subsystem
-
-Run commands from the repository root using the existing Python 3.12 virtual environment. PyTorch/torchvision must already be installed for the chosen CPU/CUDA environment; preserve a working CUDA installation. The project dependencies are listed in `requirements.in` and pinned in `requirements.txt`, including `lap`, which BoT-SORT requires. These files are not a complete transitive environment lock.
+M1–M4 simulation and replay tools are preserved per v1.4.3 Section 9 to verify algorithms, state transitions, and experimental logging before physical bring-up:
 
 ```bash
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+# 4-mic 16 kHz synthetic GCC-PHAT DOA sweep (not real ReSpeaker accuracy)
+python3 scripts/project.py audio
+
+# Deterministic control/integration scenarios (including acquire-during-slew & low drone_prob)
+python3 scripts/project.py control
+
+# Matched Mode A vs Mode B 15-pair + edge-case simulation mechanics
+python3 scripts/project.py experiments --output runs/experiments/ab-demo
+python3 scripts/project.py inspect runs/experiments/ab-demo
+python3 scripts/project.py analyze-ab runs/experiments/ab-demo
+
+# Headless replay render of a recorded trial
+python3 scripts/project.py ui runs/experiments/ab-demo --render runs/experiments/ab-demo/view.png
+
+# Offline full-frame YOLO11 + angle-space tracking on local media (requires local models/yolo11n.pt)
+python3 scripts/project.py vision --source data/test.jpg --device cpu
+
+# Complete pre-hardware readiness check
+python3 scripts/project.py readiness
 ```
 
-Place the pretrained COCO YOLO11n weights at `models/yolo11n.pt`, and your media under `data/`. These directories and all run outputs are ignored by Git. Obtain weights during setup from the [official YOLO11 model documentation](https://docs.ultralytics.com/models/yolo11/); the application requires an existing local file and disables runtime dependency auto-installation.
+### 3. Hardware Bring-Up & Live Application (Native Ubuntu 24.04)
+
+Once hardware arrives, follow [docs/hardware/wiring-and-power.md](docs/hardware/wiring-and-power.md) and [docs/hardware/calibration.md](docs/hardware/calibration.md):
 
 ```bash
-# Detect people in one image; saves an annotated image and measurements.
-python -m src.vision --source data/test.jpg
+# 1. Verify ReSpeaker 6ch/16kHz, PK-925H UVC/MJPEG, and ST3215 bus IDs
+python scripts/check_devices.py --config configs/system.yaml
 
-# Track people in a video, automatically selecting CUDA:0 or CPU.
-python -m src.vision --source data/example.mp4
+# 2. Calibrate microphone geometry/aliasing, camera HFOV/VFOV, and ST3215 zeros + power acceptance
+python scripts/calibrate_audio.py check-geometry --config configs/system.yaml
+python scripts/calibrate_camera.py fov --object-size-m 0.50 --distance-m 2.0 --pixel-span 480 --frame-span 1920
+python scripts/setup_servos.py scan --config configs/system.yaml
 
-# Require a GPU explicitly, limit a benchmark, and omit media encoding.
-python -m src.vision --source data/example.mp4 --device cuda:0 --max-frames 300 --no-save-media
-
-# Optional OpenCV preview; requires a working desktop display.
-python -m src.vision --source data/example.mp4 --show
-
-# Force CPU and choose a new output directory.
-python -m src.vision --source data/test.jpg --device cpu --output runs/vision/my-image-run
+# 3. Launch live single-window local application (SPACE start/stop, R record, N new trial, Q quit)
+python -m src.main --config configs/system.yaml
 ```
 
-`--device auto` falls back to CPU when CUDA is unavailable; an explicit CUDA request fails clearly instead. GPU visibility must be checked in the process running the application: an agent sandbox can hide a GPU that is available in the normal WSL shell.
+### 4. Dataset Preparation & Model Training
 
-The default output is a new `runs/vision/<UTC timestamp>/` directory. Existing output directories are never overwritten. Each successful run writes:
-
-- `annotated.jpg` for an image, or `annotated.avi` (MJPG) for a video, unless `--no-save-media` is set.
-- `frames.jsonl`: frame ID, current boxes/confidences/track IDs, target observation, and timings.
-- `summary.json`: device, dependency versions, settings, completion status and performance totals.
-
-On a video preview, press Q or Escape to stop. An image preview waits for a key. Headless operation is the default and still produces viewable saved media. The output video has no audio, uses the input's nominal FPS, and pads odd frame dimensions to even values for encoding. Variable-frame-rate timing is not preserved. Videos without valid FPS metadata can still run with `--no-save-media`.
-
-## Configuration and reusable API
-
-[configs/person.yaml](configs/person.yaml) selects the local model, target class by name, `imgsz=640`, `confidence=0.35`, and three-frame target confirmation. Model and tracker paths are relative to that YAML file. The class name is resolved against the model's labels rather than assuming that class 0 always means person.
-
-[configs/botsort.yaml](configs/botsort.yaml) explicitly selects BoT-SORT with `sparseOptFlow` camera-motion compensation and ReID disabled, as required by the approved design. Tracker parameters are explicit so an upstream default change does not select a different tracker. At the approved detection confidence of 0.35, lower-confidence detections below that value do not reach BoT-SORT's second association stage. See the [Ultralytics tracking documentation](https://docs.ultralytics.com/modes/track/).
-
-`VisionProcessor` owns a model and tracker for one sequential stream. It accepts BGR `uint8` arrays and returns plain dataclasses, with no capture device, file writer, or GUI dependency in its processing interface:
-
-```python
-from time import monotonic
-import cv2
-from src.vision.config import load_config
-from src.vision.processor import VisionProcessor
-
-processor = VisionProcessor(load_config(), device="auto", tracking=True)
-frame = cv2.imread("data/test.jpg")
-result = processor.process(frame, frame_id=0, t_frame=monotonic())
-print(result.detections, result.target)
-processor.reset()  # Required before an independent sequence; preserves loaded weights.
-```
-
-For still images, use `tracking=False`; boxes have no track IDs or locked target. Keep image detection and video tracking in separate processor instances. Processors are for sequential use by one caller.
-
-All tracked people are reported. The first candidate is the tracked person with highest confidence (lowest ID breaks ties). Three consecutive observations of that candidate lock one target. Once locked, another ID never replaces it silently. A missing target has `valid=False` and no box/confidence; its locked ID is retained until `reset()`. Loss timeouts, control decisions, and acoustic handoff belong to the [integration layer](docs/control.md).
-
-`TargetObservation` contains `frame_id`, `t_frame`, `t_result`, `target_id`, `bbox`, `confidence`, and `valid`. Timestamps use the host monotonic clock. For file input, `t_frame` is recorded immediately after decode/read returns; it is not a camera exposure timestamp. The separate `source_time_seconds` field is frame index divided by nominal FPS, not a measured presentation timestamp.
-
-## Performance and validation
-
-One warmup frame is excluded from the measurements and its tracking state is reset. Startup and warmup times are reported separately. CUDA is synchronized around processing for completed-work measurements.
-
-- `mean_inference_ms`: Ultralytics' model-forward time; excludes tracking and file I/O.
-- `mean_processing_ms` / `processing_fps`: complete frame processing, including preprocessing, inference, postprocessing, tracking and observation conversion.
-- `loop_fps`: offline throughput including decoding, records, optional drawing/encoding/display, and cleanup. Still-image key-wait time is excluded. This is not camera FPS or a real-time deadline guarantee.
-
-File replay processes every frame in order, using bounded memory and no frame queue. Live capture will later need the latest-frame policy from the design. Tracker IDs can change after occlusion; appearance ReID is disabled. A repeated or translated still-image video only verifies functionality, not tracking accuracy. Recorded checks and measurements are in [docs/experiments.md](docs/experiments.md).
+See [docs/training.md](docs/training.md) for the complete audio CNN and YOLO11 baseline / teacher / student workflow:
 
 ```bash
-# Fast automated checks; no model, media, network or GPU required.
-VISION_SMOKE=0 python -m unittest discover -s tests -v
+# Session-disjoint dataset splits (enforces zero session leakage)
+python scripts/prepare_dataset.py audio data/drone_audio/raw_metadata.csv --output data/drone_audio/splits/manifest.csv
+python scripts/prepare_dataset.py vision data/drone_vision/raw_metadata.csv --output data/drone_vision/yolo
 
-# Optional actual inference check using local models/yolo11n.pt and data/test.jpg.
-VISION_SMOKE=1 VISION_DEVICE=cpu python -m unittest discover -s tests -p test_inference_smoke.py -v
-# Replace cpu with cuda:0 to require CUDA.
+# Train single-channel 0.5 s Log-Mel DroneAudioCNN
+python scripts/train_audio.py --config configs/audio_train.yaml
+
+# Train YOLO11n baseline, YOLO11m teacher, and YOLO11m->YOLO11n feature-level student (3 seeds on lab RTX 5070)
+python scripts/train_vision.py --config configs/drone_train.yaml --mode baseline --check-only
+python scripts/train_vision.py --config configs/drone_train.yaml --mode baseline
+python scripts/train_vision.py --config configs/drone_train.yaml --mode teacher --seeds 0
+python scripts/train_vision.py --config configs/drone_train.yaml --mode student
+
+# Evaluate held-out test mAP50-95 and laptop deployment latency/FPS/size separately
+python scripts/eval_vision.py --weights models/drone_student.pt --data configs/drone_dataset.yaml --imgsz 960
 ```
 
-## Run the acoustic subsystem's synthetic validation
+## Documentation Index
 
-The acoustic code uses the existing NumPy and PyYAML dependencies. It needs no GPU,
-model, prepared audio, microphone, or additional installation. From the repository root:
+- [Research Design & 2209-A Methodology](docs/research-design.md) — RQ1 (Mode A vs B), RQ2 (knowledge distillation), statistical tests, claim boundaries
+- [Project Handbook](docs/handbook.md) — Daily commands, environment setup, freezing workflow, troubleshooting
+- [Audio Subsystem](docs/audio.md) — 4-mic GCC-PHAT, spatial aliasing, Log-Mel CNN classifier, window overlap matching
+- [Control & Integration](docs/control.md) — Angle-space tracking, bearing P control, <=1.5° step cap, Mode A/B state machine
+- [Experimental Protocol](docs/experimental-prototype.md) — Paired A/B protocol, freezing, `trials.csv` schema, Wilcoxon/McNemar analysis
+- [Model Training & Data Guide](docs/training.md) — Session splits, hard negatives, audio CNN, YOLO11 knowledge distillation
+- [Hardware Wiring & Power Safety](docs/hardware/wiring-and-power.md) — USB links, 12 V 5 A supply, cutoff switch, loaded acceptance test
+- [Hardware Calibration Checklist](docs/hardware/calibration.md) — ReSpeaker channels/XY, LED-click sync, PK-925H FOV/exposure, ST3215 IDs
+- [ST3215 Serial Bus Protocol](docs/hardware/servo-protocol.md) — Bus Servo Adapter (A) limits, register map, disconnect behavior
+- [Closest Prior Art](docs/literature.md) — Related work and contribution boundary
 
-```bash
-.venv/bin/python -m src.audio.validate
-# A smaller, repeatable sweep with a deliberately different angle grid:
-.venv/bin/python -m src.audio.validate --azimuth-step 17 --snr clean 10 0 --repeats 5
-```
+## Continuous Integration
 
-Each run creates `summary.json` and `trials.csv` in a new, ignored `runs/audio/`
-directory. `--output` can select another new directory; existing reports are never
-overwritten. `--help` lists all options. The default
-[synthetic profile](configs/audio_synthetic.yaml) uses a **hypothetical 40 mm radius
-hexagon**, not measured UMA-8 geometry or a known USB channel map.
-
-See [the acoustic API and assumptions](docs/audio.md) for integration, sign/time
-conventions and diagnostics, and [experiment results](docs/experiments.md) for the
-recorded sweeps. Audio correctness tests run in the normal test suite above;
-robustness sweeps are separate experiments and are not CI accuracy gates.
-
-## Run the control/integration simulation
-
-```bash
-# All deterministic scenarios, without hardware, models, media, GPU or display.
-.venv/bin/python -m src.integration.simulate
-
-# Select specific scenarios; output must be a new directory.
-.venv/bin/python -m src.integration.simulate --scenario cue_track temporary_loss stale_observation --output runs/control/my-simulation
-```
-
-[control_simulation.yaml](configs/control_simulation.yaml) separates initial
-control/policy settings from hypothetical motor speed, camera FOV and latency.
-The runner uses the real M2 estimator and M1 target selector, with synthetic boxes
-and stable IDs in place of detector/tracker inference. It writes a labeled
-`summary.json` and one CSV trace per scenario under ignored `runs/control/` and
-returns a failure status if a scenario's behavior checks fail.
-
-See [control/integration interfaces and assumptions](docs/control.md) and the
-[recorded simulation results](docs/experiments.md#m3--active-cue-to-camera-control-simulation).
-All M3 tests join the existing hardware-independent suite; no new dependencies or
-CI infrastructure are required.
-
-## Run the A/B/C research prototype
-
-```bash
-# Ten identical conditions for A/B/C; no models, media or hardware needed.
-.venv/bin/python -m src.experiments.simulate
-# Exercise a shared timeout, preserving all three failed trials.
-.venv/bin/python -m src.experiments.simulate --scenario no_target --acquisition-timeout 2
-```
-
-The [example policy](configs/experiment_simulation.yaml) uses a configurable 30°
-fixed half-width and supplied uncertainty for adaptive width. These are simulation
-settings, not a calibrated baseline. Each new ignored `runs/experiments/` directory
-contains `run.json`, raw `events.jsonl`, and `trials.csv`, including failures.
-
-See [the M4 guide](docs/experimental-prototype.md) for the reusable trial API,
-phase labels, development-width selection and freezing, metrics, fairness checks,
-and remaining physical-calibration work. New tests run with the normal suite.
-
-## Continuous integration
-
-[CI](.github/workflows/ci.yml) runs one Ubuntu 24.04 / Python 3.12 job on pull requests
-targeting `main`. It installs CPU-only PyTorch from the official CPU wheel index,
-plus NumPy, OpenCV and PyYAML constrained by `requirements.txt`. Normal tests mock
-Ultralytics inference and hardware access, so CI does not install Ultralytics,
-torchvision, lap, or audio/serial packages.
-
-The existing `VISION_SMOKE=1` opt-in separates real-inference checks from normal
-tests. CI explicitly sets it to `0`, so discovery reports that check as skipped.
-Normal tests create their own tiny temporary fixtures; no prepared media, model
-weights, display, GPU, hardware or running external service is required. Future
-hardware-dependent checks must also be opt-in and skipped by default.
-
-To reproduce CI in a separate Python 3.12 virtual environment:
-
-```bash
-python -m pip install torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu
-python -m pip install -c requirements.txt numpy opencv-python PyYAML
-python -c "import torch; assert torch.version.cuda is None, 'CI requires CPU-only PyTorch'"
-VISION_SMOKE=0 python -m unittest discover -s tests -v
-```
-
-Use a separate environment for these CPU-only installation commands to preserve
-the application's CUDA environment.
-
-The shared local/CI entry point is now
-`python3 scripts/project.py --python /path/to/cpu-env/bin/python ci`; it also checks
-dependency compatibility, local documentation links and `git diff --check`. See
-the [handbook's complete workflow](docs/handbook.md#reproduce-ci-and-the-readiness-check).
+[CI](.github/workflows/ci.yml) runs one Ubuntu 24.04 / Python 3.12 / CPU-only PyTorch job on PRs targeting `main`. It checks pins, runs all hardware-independent unit tests (`VISION_SMOKE=0`), validates local Markdown links, and runs `git diff --check`. Real YOLO inference and physical device checks remain explicitly opt-in.

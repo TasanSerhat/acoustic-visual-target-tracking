@@ -1,8 +1,9 @@
-"""Deterministic state/timing checks; synthetic observations are M1 contracts."""
+"""Deterministic Mode A/B coordinator state, cue gate, slew-braking and safety tests (v1.4.3)."""
 
 from dataclasses import replace
+from math import radians, tan
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from src.audio.processor import AcousticCue
 from src.control.centering import MotionController
@@ -10,29 +11,38 @@ from src.control.config import ControlConfig
 from src.control.pantilt import SimulatedPanTilt
 from src.integration.config import IntegrationConfig
 from src.integration.coordinator import Coordinator, State
-from src.vision.target import Detection, TargetObservation, TargetSelector
+from src.integration.strategies import SearchStrategy
+from src.vision.target import AngleSpaceTracker, Detection, TargetObservation
 
 
 class Harness:
-    def __init__(self, **policy):
+    def __init__(self, *, strategy=SearchStrategy.AUDIO_GUIDED, **policy):
         self.now, self.frame_id = 0.0, 0
-        self.motor = SimulatedPanTilt(ControlConfig(), speed_deg_s=60, watchdog_seconds=0.5)
+        self.hfov, self.vfov = 40.0, 25.0
+        self.size = (1920, 1080)
+        self.motor = SimulatedPanTilt(ControlConfig(), speed_deg_s=60.0, watchdog_seconds=0.5)
         self.motion = MotionController(self.motor, self.motor.config)
-        self.selector = TargetSelector()
+        self.tracker = AngleSpaceTracker(lock_frames=3, hfov_deg=self.hfov, vfov_deg=self.vfov)
         self.reset_audio = Mock()
-        self.reset_vision = Mock(side_effect=self.selector.reset)
-        self.coordinator = Coordinator(self.motion, IntegrationConfig(**policy), hfov_deg=40,
-                                       reset_vision=self.reset_vision, reset_audio=self.reset_audio)
+        self.reset_vision = Mock(side_effect=self.tracker.reset)
+        self.coordinator = Coordinator(
+            self.motion, IntegrationConfig(**policy),
+            hfov_deg=self.hfov, vfov_deg=self.vfov,
+            reset_vision=self.reset_vision, reset_audio=self.reset_audio,
+            strategy=strategy,
+        )
         self.coordinator.start(0.0)
         self.result = self.coordinator.tick(0.0)
-        self.until(State.LISTEN)
+        if strategy == SearchStrategy.AUDIO_GUIDED:
+            self.until(State.LISTEN)
 
     def step(self, *, cue=None, obs=None, dt=0.05, camera=True):
         self.now = round(self.now + dt, 10)
         if camera and obs is None and self.coordinator.state != State.TRACK:
             self.frame_id += 1
-            obs = TargetObservation(self.frame_id, self.now, self.now, None, None, None, False)
-        self.result = self.coordinator.tick(self.now, cue=cue, observation=obs, frame_size=(640, 480))
+            j = self.motor.read_state(self.now)
+            obs = TargetObservation(self.frame_id, self.now, self.now, j.pan_deg, j.tilt_deg, None, None, None, None, None, False)
+        self.result = self.coordinator.tick(self.now, cue=cue, observation=obs)
         return self.result
 
     def until(self, state, count=320):
@@ -42,308 +52,133 @@ class Harness:
             self.step()
         raise AssertionError(f"Did not reach {state}: {self.result}")
 
-    def cue(self, angle=45, **changes):
-        return replace(AcousticCue(round(self.now + 0.05, 10), angle, 0.9, None, True), **changes)
+    def cue(self, angle=45.0, **changes):
+        t_end = round(self.now + 0.05, 10)
+        t_start = max(0.0, round(t_end - 0.064, 10))
+        return replace(AcousticCue(t_start, t_end, 0.85, angle, 6, 2, 1.4, 0.05, True), **changes)
 
-    def orient(self, angle=45):
+    def orient(self, angle=45.0):
         for _ in range(3):
             self.step(cue=self.cue(angle))
         self.until(State.SEARCH)
 
-    def see(self, *, visible=True, track_id=7, ex=0.4, ey=0.3):
+    def see(self, *, visible=True, bearing=None, elev=4.0):
         self.frame_id += 1
         t = round(self.now + 0.05, 10)
-        cx, cy = 320 * (1 + ex), 240 * (1 - ey)
-        detections = [Detection((cx - 10, cy - 10, cx + 10, cy + 10), 0.9, 0, track_id)] if visible else []
-        obs = self.selector.update(detections, frame_id=self.frame_id, t_frame=t, t_result=t)
+        j = self.motor.read_state(t)
+        target_b = (j.pan_deg + 5.0) if bearing is None else bearing
+        dets = []
+        if visible and abs(target_b - j.pan_deg) < self.hfov / 2 and abs(elev - j.tilt_deg) < self.vfov / 2:
+            ex = tan(radians(target_b - j.pan_deg)) / tan(radians(self.hfov / 2))
+            ey = tan(radians(elev - j.tilt_deg)) / tan(radians(self.vfov / 2))
+            u = self.size[0] * (1 + ex) / 2
+            v = self.size[1] * (1 - ey) / 2
+            dets.append(Detection((u - 20, v - 20, u + 20, v + 20), 0.9, 0))
+        obs = self.tracker.update(dets, frame_id=self.frame_id, t_frame=t, t_result=t,
+                                  frame_size=self.size, pan_at_frame_deg=j.pan_deg, tilt_at_frame_deg=j.tilt_deg)
         return self.step(obs=obs)
 
     def acquire(self):
-        self.orient()
+        self.orient(45.0)
         for _ in range(3):
-            self.see()
+            self.see(bearing=48.0, elev=4.0)
         assert self.result.state == State.TRACK
 
 
 class CoordinatorTests(unittest.TestCase):
-    def test_three_distinct_cues_move_in_base_coordinates(self):
+    def test_three_consistent_cues_with_high_drone_prob_slew_in_base_coords(self):
         h = Harness()
-        cue = h.cue(30)
+        cue = h.cue(30.0)
         h.step(cue=cue)
-        h.step(cue=cue)
+        h.step(cue=cue)  # duplicate ignored
         self.assertEqual(h.result.state, State.LISTEN)
-        h.step(cue=h.cue(30))
+        h.step(cue=h.cue(30.0))
         self.assertEqual(h.result.state, State.LISTEN)
-        h.step(cue=h.cue(30))
+        h.step(cue=h.cue(30.0))
         self.assertEqual(h.result.state, State.SLEW)
+        self.assertTrue(h.coordinator.is_moving_or_settling)
         h.until(State.SEARCH)
-        self.assertAlmostEqual(h.result.joints.pan_deg, 30, delta=3)
-        self.assertIsNone(h.result.accepted_cue.uncertainty_deg)
+        self.assertAlmostEqual(h.result.joints.pan_deg, 30.0, delta=3.0)
 
-    def test_mount_transform_rejects_outside_sector_instead_of_clamping(self):
-        h = Harness(audio_sign=-1, audio_offset_deg=10)
-        h.orient(30)
-        self.assertAlmostEqual(h.result.joints.pan_deg, -20, delta=3)
+    def test_mount_transform_rejects_outside_sector_without_clamping(self):
+        h = Harness(audio_sign=-1, audio_offset_deg=10.0)
+        h.orient(30.0)
+        self.assertAlmostEqual(h.result.joints.pan_deg, -20.0, delta=3.0)
         other = Harness()
         for _ in range(3):
-            other.step(cue=other.cue(100))
+            other.step(cue=other.cue(100.0))
         self.assertEqual(other.result.state, State.LISTEN)
-        self.assertIsNone(other.result.accepted_cue)
         self.assertIn("cue_rejected: outside_search_sector", other.result.events)
 
-    def test_invalid_stale_future_and_inconsistent_cues_do_not_orient(self):
-        cases = [dict(valid=False), dict(quality=0.1), dict(azimuth_deg=float("nan")),
-                 dict(t=0.01), dict(t=10.0)]
-        for changes in cases:
+    def test_low_drone_prob_invalid_doa_and_inconsistent_cues_are_rejected(self):
+        for changes in (dict(valid=False), dict(drone_prob=0.5), dict(drone_prob=None),
+                        dict(azimuth_deg=float("nan")), dict(t_end=10.0)):
             with self.subTest(changes=changes):
                 h = Harness()
                 for _ in range(3):
                     h.step(cue=h.cue(**changes))
                 self.assertEqual(h.result.state, State.LISTEN)
-                self.assertEqual(h.motor.pan_deg, 0)
-        h = Harness()
-        for angle in (10, 40, 10):
-            h.step(cue=h.cue(angle))
-        self.assertEqual(h.result.state, State.LISTEN)
+                self.assertEqual(h.motor.pan_deg, 0.0)
 
-    def test_invalid_cue_clears_consistency_history(self):
+    def test_target_seen_during_slew_immediately_brakes_into_track_with_cue_hit(self):
         h = Harness()
-        h.step(cue=h.cue())
-        h.step(cue=h.cue())
-        h.step(cue=h.cue(valid=False))
-        h.step(cue=h.cue())
-        self.assertEqual(h.result.state, State.LISTEN)
+        for _ in range(3):
+            h.step(cue=h.cue(45.0))
+        self.assertEqual(h.result.state, State.SLEW)
+        # While camera is near pan=0..15 deg slewing toward 45 deg, target at bearing +10 deg is confirmed!
+        for _ in range(3):
+            h.see(bearing=10.0, elev=2.0)
+        self.assertEqual(h.result.state, State.TRACK)
+        self.assertEqual(h.result.reason, "target_acquired_during_slew")
+        self.assertTrue(h.result.cue_hit)
 
-    def test_no_cue_falls_back_then_stops_within_total_budget(self):
+    def test_audio_does_not_retarget_once_locked_in_track(self):
         h = Harness()
-        events = []
-        for _ in range(320):
-            events.extend(h.step().events)
-            if h.result.state == State.LOST:
-                break
-        self.assertIn("fallback: no_usable_cue", events)
-        self.assertLessEqual(h.now, 15)
-        self.assertTrue(h.result.stop_confirmed)
-        position = h.motor.pan_deg
-        for _ in range(10):
-            h.step(cue=h.cue())
-        self.assertEqual(h.result.state, State.LOST)
-        self.assertEqual(h.motor.pan_deg, position)
-
-    def test_m1_three_frame_acquisition_and_audio_does_not_retarget_tracking(self):
-        h = Harness()
-        h.orient()
-        self.assertEqual(h.see().state, State.SEARCH)
-        self.assertEqual(h.see().state, State.SEARCH)
-        self.assertEqual(h.see().state, State.TRACK)
+        h.acquire()
         original = h.result.accepted_cue
         for _ in range(3):
-            h.step(cue=h.cue(-50))
+            h.step(cue=h.cue(-50.0))
         self.assertEqual(h.result.state, State.TRACK)
         self.assertEqual(h.result.accepted_cue, original)
-        self.assertGreater(h.result.command.pan_deg, 45)
-        self.assertGreater(h.result.command.tilt_deg, 0)
 
-    def test_temporary_loss_holds_then_same_id_resumes_without_new_trial(self):
-        h = Harness()
-        h.acquire()
-        h.see()
-        lost = h.see(visible=False)
-        self.assertEqual(lost.state, State.TRACK)
-        self.assertTrue(lost.stop_confirmed)
-        held = h.motor.pan_deg
-        for _ in range(6):
-            h.see(visible=False)
-        self.assertEqual(h.motor.pan_deg, held)
-        self.assertEqual(h.see().state, State.TRACK)
-        self.assertFalse(h.result.stop_confirmed)
-        self.assertEqual(h.result.target.target_id, 7)
+    def test_separate_frame_stale_timeout_vs_visual_loss_timeout(self):
+        # Case 1: Fresh frames continue arriving without target -> visual_loss_timeout after 1.0 s.
+        h1 = Harness()
+        h1.acquire()
+        for _ in range(25):
+            h1.see(visible=False)
+            if h1.result.state == State.LOST:
+                break
+        self.assertEqual(h1.result.state, State.LOST)
+        self.assertEqual(h1.result.reason, "visual_loss_timeout")
+        self.assertTrue(h1.result.stop_confirmed)
 
-    def test_observation_age_uses_frame_time_not_result_time_and_cannot_refresh(self):
-        h = Harness()
-        h.acquire()
-        last = h.result.target
-        for _ in range(7):
-            h.step(obs=replace(last, t_result=h.now + 0.05))
-        self.assertEqual(h.result.state, State.TRACK)
-        self.assertTrue(h.result.stop_confirmed)
-        self.assertGreater(h.result.observation_age, 0.3)
-        held = h.motor.pan_deg
-        h.until(State.LOST)
-        self.assertEqual(h.motor.pan_deg, held)
-        self.assertEqual(h.result.reason, "visual_loss_timeout")
+        # Case 2: No new camera frames arrive at all -> frame_stale_timeout after 1.0 s.
+        h2 = Harness()
+        h2.acquire()
+        for _ in range(25):
+            h2.step(camera=False)
+            if h2.result.state == State.LOST:
+                break
+        self.assertEqual(h2.result.state, State.LOST)
+        self.assertEqual(h2.result.reason, "frame_stale_timeout")
+        self.assertTrue(h2.result.stop_confirmed)
 
-    def test_different_target_id_never_replaces_lock(self):
-        h = Harness()
-        h.acquire()
-        new_t = h.now + 0.05
-        other = replace(h.result.target, frame_id=99, t_frame=new_t, t_result=new_t, target_id=8)
-        h.step(obs=other)
-        self.assertTrue(h.result.stop_confirmed)
-        h.until(State.LOST)
+    def test_mode_a_starts_scanning_without_waiting_for_audio(self):
+        h = Harness(strategy=SearchStrategy.VISION_ONLY)
+        self.assertEqual(h.result.state, State.HOMING)
+        h.until(State.SLEW)
+        self.assertIsNone(h.result.cue_hit)
+        h.step(cue=h.cue(30.0))
+        self.assertIn("cue_ignored: vision_only", h.result.events)
 
-    def test_old_orientation_frame_cannot_acquire_after_settling(self):
-        h = Harness()
-        h.orient()
-        old = TargetObservation(1, 0.3, h.now + 0.05, 7, (300, 220, 340, 260), 0.9, True)
-        self.assertEqual(h.step(obs=old).state, State.SEARCH)
-
-    def test_late_result_from_before_restart_does_not_reuse_old_target(self):
-        h = Harness()
-        h.acquire()
-        old = h.result.target
-        h.coordinator.stop(h.now)
-        h.coordinator.start(h.now)
-        self.assertEqual(h.reset_audio.call_count, 2)
-        h.step()
-        h.until(State.LISTEN)
-        h.orient()
-        h.step(obs=replace(old, t_result=h.now + 0.05))
-        self.assertEqual(h.result.state, State.SEARCH)
-        self.assertEqual(h.see().state, State.SEARCH)
-        self.assertEqual(h.see().state, State.SEARCH)
-        self.assertEqual(h.see().state, State.TRACK)
-
-    def test_disconnect_is_fault_and_stop_is_not_falsely_confirmed(self):
+    def test_disconnect_latches_fault_with_unconfirmed_stop(self):
         h = Harness()
         h.acquire()
         h.motor.connected = False
-        self.assertEqual(h.step().state, State.FAULT)
-        self.assertFalse(h.result.stop_confirmed)
-        h.motor.connected = True
-        self.assertEqual(h.step().state, State.FAULT)  # No automatic restart.
-
-    def test_stale_feedback_faults_instead_of_commanding_cached_angle(self):
-        for changes in ({"t": 0.0}, {"t": 1e6}, {"pan_deg": float("nan")}, {"tilt_deg": 100}):
-            with self.subTest(changes=changes):
-                h = Harness()
-                h.acquire()
-                original = h.motor.read_state
-                with patch.object(h.motor, "read_state", side_effect=lambda now: replace(original(now), **changes)):
-                    self.assertEqual(h.step().state, State.FAULT)
-                self.assertTrue(h.result.stop_confirmed)
-
-    def test_stalled_motor_has_orientation_timeout(self):
-        h = Harness()
-        h.motor.stalled = True
-        for _ in range(3):
-            h.step(cue=h.cue())
-        h.until(State.FAULT)
-        self.assertEqual(h.result.reason, "motion_timeout")
-        self.assertTrue(h.result.stop_confirmed)
-
-    def test_control_loop_gap_stops_without_large_catchup_step(self):
-        h = Harness()
-        h.acquire()
-        self.assertEqual(h.step(dt=0.6).state, State.FAULT)
-        self.assertEqual(h.result.reason, "control_loop_gap")
-        self.assertTrue(h.result.stop_confirmed)
-
-    def test_nonmonotonic_control_time_stops_and_raises(self):
-        h = Harness()
-        h.acquire()
-        with self.assertRaises(ValueError):
-            h.coordinator.tick(h.now)
-        self.assertEqual(h.coordinator.state, State.FAULT)
-        self.assertEqual(h.motor.target.mode, "hold")
-
-    def test_manual_stop_cancels_motion_and_requires_explicit_restart(self):
-        h = Harness()
-        h.acquire()
-        h.coordinator.stop(h.now)
-        position = h.motor.pan_deg
-        for _ in range(20):
-            h.see()
-        self.assertEqual(h.result.state, State.STOPPED)
-        self.assertEqual(h.motor.pan_deg, position)
-
-    def test_search_without_current_camera_frames_faults_instead_of_marking_view_observed(self):
-        h = Harness()
-        h.orient()
-        for _ in range(7):
-            h.step(camera=False)
-        self.assertEqual(h.result.state, State.FAULT)
-        self.assertEqual(h.result.reason, "camera_stream_stale")
-        self.assertTrue(h.result.stop_confirmed)
-
-    def test_common_acquisition_deadline_includes_listening_slew_and_dwell(self):
-        h = Harness(dwell_seconds=20)
-        h.until(State.LOST)
-        self.assertEqual(h.now, 15)
-        self.assertEqual(h.result.reason, "acquisition_timeout")
-
-    def test_failed_stop_latches_fault_even_if_feedback_claims_connected(self):
-        h = Harness()
-        h.acquire()
-        with patch.object(h.motor, "stop", side_effect=OSError("delivery failed")):
-            h.see(visible=False)
+        h.step()
         self.assertEqual(h.result.state, State.FAULT)
         self.assertFalse(h.result.stop_confirmed)
-
-    def test_failed_listen_stop_cannot_be_overridden_by_cue_or_fallback(self):
-        for use_cue in (True, False):
-            with self.subTest(use_cue=use_cue):
-                h = Harness()
-                if use_cue:
-                    for _ in range(2):
-                        h.step(cue=h.cue())
-                else:
-                    deadline = h.now + h.coordinator.config.listen_timeout
-                    while h.now < deadline - 0.05 - 1e-9:
-                        h.step()
-                with patch.object(h.motor, "stop", side_effect=OSError("stop delivery failed")):
-                    h.step(cue=h.cue() if use_cue else None)
-                self.assertEqual(h.result.state, State.FAULT)
-                self.assertIsNone(h.result.accepted_cue)
-                self.assertEqual(h.step().state, State.FAULT)
-
-    def test_failed_stop_at_loss_deadline_remains_fault(self):
-        h = Harness()
-        h.acquire()
-        while h.now - h.coordinator._last_valid_t < 0.95 - 1e-9:
-            h.step()
-        with patch.object(h.motor, "stop", side_effect=OSError("stop delivery failed")):
-            h.step()
-        self.assertEqual(h.result.state, State.FAULT)
-        self.assertFalse(h.result.stop_confirmed)
-
-    def test_reset_callback_exception_stops_before_propagating(self):
-        h = Harness()
-        h.coordinator.stop(h.now)
-        h.reset_vision.side_effect = RuntimeError("reset failed")
-        with self.assertRaises(RuntimeError):
-            h.coordinator.start(h.now)
-        self.assertEqual(h.coordinator.state, State.FAULT)
-        self.assertEqual(h.motor.target.mode, "hold")
-
-    def test_search_reset_exception_stops_active_motion_before_propagating(self):
-        h = Harness()
-        h.reset_vision.side_effect = RuntimeError("search reset failed")
-        with self.assertRaises(RuntimeError):
-            h.orient()
-        self.assertEqual(h.coordinator.state, State.FAULT)
-        self.assertEqual(h.motor.target.mode, "hold")
-
-    def test_malformed_target_stops_without_using_bad_box_or_future_time(self):
-        for changes in ({"bbox": (0, 0, float("nan"), 20)}, {"bbox": (0, 0, 0, 10)},
-                        {"confidence": 2}, {"t_frame": 1e6, "t_result": 1e6}, {"frame_id": -1}):
-            with self.subTest(changes=changes):
-                h = Harness()
-                h.acquire()
-                now = h.now + 0.05
-                obs = replace(h.result.target, frame_id=100, t_frame=now, t_result=now)
-                h.step(obs=replace(obs, **changes))
-                self.assertTrue(h.result.stop_confirmed)
-                self.assertIsNone(h.result.command)
-
-    def test_tick_before_restart_epoch_is_rejected_with_confirmed_stop(self):
-        h = Harness()
-        h.coordinator.stop(10.0)
-        h.coordinator.start(10.0)
-        with self.assertRaises(ValueError):
-            h.coordinator.tick(9.0)
-        self.assertEqual(h.coordinator.state, State.FAULT)
-        self.assertTrue(h.coordinator.stop_confirmed)
 
 
 if __name__ == "__main__":

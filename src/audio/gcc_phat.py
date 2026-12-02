@@ -60,7 +60,7 @@ def _from_spectra(first, second, mask, nfft: int, sample_rate: int,
 
 
 def gcc_phat(first: np.ndarray, second: np.ndarray, *, sample_rate: int,
-             max_delay_seconds: float, interpolation: int = 8,
+             max_delay_seconds: float, interpolation: int = 16,
              band_hz: tuple[float, float] | None = None) -> PairDelay:
     """Positive delay means first arrived later. No signal returns delay=None.
 

@@ -1,0 +1,15 @@
+# Final single-class drone detector profile (YOLO11n fine-tuned / distilled student).
+# Paths are relative to this file; train on lab RTX 5070 via scripts/train_vision.py
+# and place exported best weights at models/drone_student.pt (or drone_baseline.pt).
+model: ../models/drone_student.pt
+target_class: drone
+imgsz: 960
+confidence: 0.35
+lock_frames: 3
+hfov_deg: 70.0
+vfov_deg: 43.0
+camera_sign: 1
+camera_offset_deg: 0.0
+tilt_sign: 1
+tilt_offset_deg: 0.0
+angle_gate_deg: 12.0

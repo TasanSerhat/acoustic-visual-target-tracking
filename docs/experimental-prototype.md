@@ -1,172 +1,79 @@
-# M4 — Experimental strategy and pre-hardware research prototype
+# Experimental Protocol, Recording Schema, and A/B Analysis (v1.4.3)
 
-[Research design](research-design.md) governs methodology and claims; technical
-design v1.2 governs hardware/system architecture. This milestone implements
-experiment mechanics. No real uncertainty calibration or physical UAV evaluation
-has been performed.
+This guide covers the Mode A vs Mode B trial harness (`src/experiments/`),
+live session recorder (`src/logging_io/`), protocol freezing, consistency
+verification, and statistical analysis (`scripts/analyze_ab.py`).
 
-## Shared implementation
+## Shared Mode A / Mode B Experiment Mechanics
 
-`src/integration/strategies.py` selects an initial sector:
+`ExperimentProtocol` (`src/experiments/protocol.py`) ensures Mode A
+(`VISION_ONLY`) and Mode B (`AUDIO_GUIDED`) share identical control limits,
+gains, step caps, measured HFOV/VFOV, dwell time, `frame_stale_timeout_s`, and
+`acquisition_timeout` (15.0 s). Mode C and supplied uncertainty are removed.
 
-| Strategy | Initial search |
-| --- | --- |
-| A / `VISION_ONLY` | Systematic search over the configured full sector; ignores acoustic cues. |
-| B / `AUDIO_FIXED` | Accepted DOA center and one global configured half-width. |
-| C / `AUDIO_ADAPTIVE` | Same accepted DOA; half-width from the observation's supplied uncertainty. |
+### Protocol Freezing
 
-All modes run the existing `Coordinator`, `MotionController`, pan-tilt adapter,
-FOV scanner and M1 target selector. They share speeds, limits, settle/dwell times,
-freshness checks, three-frame acquisition, tracking/loss behavior, acquisition
-deadline and logging. A starts scanning immediately; B/C wait for cues. This
-cue-wait difference is inherent and consumes the common acquisition budget.
+- `Phase.DEVELOPMENT` and `Phase.CALIBRATION` runs may tune pilot parameters and
+  write a frozen protocol JSON (`--freeze path.json --selection-note "..."`),
+  recording settings, software versions, and a SHA-256 digest of `src/**/*.py`.
+- `Phase.EVALUATION` requires `--frozen`, rejects setting/software drift, and
+  for physical data requires a real `calibration_sha256` artifact.
 
-Experimental B/C share the **same uncertainty-validity gate** as well as the
-existing quality, freshness and direction-consistency gates. A missing, nonfinite,
-negative or excessive supplied uncertainty rejects a cue in both modes. B does
-not use its magnitude to choose width. No usable cue within the common wait
-budget starts a full-sector fallback. Exhausting either audio sector invokes the
-same remaining-full-sector search, without restarting the deadline. There is no
-automatic retry; a new trial needs an explicit start.
-
-The example configuration uses B half-width **30°**, solely as a simulation
-setting. `--fixed-half-width` changes it globally for a development/calibration
-run. This is not a width selected from physical development data. The M3
-`cue_half_width_deg` setting remains for its standalone demo and is excluded from
-the experimental protocol; M4 uses only `search.fixed_half_width_deg`.
-
-`ExtentRule` explicitly computes `clip(scale * uncertainty + margin, min, max)`.
-The example uses scale 1, margin 0°, bounds 0°…60°. It never converts quality into
-uncertainty. This small policy boundary can be revised with later calibration
-evidence, independently of the state machine. Such a change requires a new
-development protocol and freeze; neither this rule nor `uncertainty + 3°` is a
-frozen research formula.
-
-Plans record the requested half-width and the sector clipped to the physical
-test limits. The shared scanner first observes the current pose (A/fallback) or
-cue center (B/C), then visits the nearest uncovered grid viewpoint, with a left
-tie-break. A step is an issued viewpoint goal, not proof of a completed dwell.
-Raw snapshots distinguish slewing, settled search, and acquisition. Camera FOV
-can extend outside the sector: **sector miss does not imply acquisition failure**.
-
-## Phases and freezing
-
-Every run has `development`, `calibration` or `evaluation` phase **and a separate
-`simulation` or `physical` data label**. Calling a simulation “evaluation” does
-not turn it into held-out physical evidence.
-
-One `ExperimentProtocol` holds the settings for all strategies. The trial API
-does not offer separate control or vision settings per mode. Frozen JSON records
-the exact protocol, development/calibration run references, selection rationale,
-software versions and a source-content hash. Evaluation requires that frozen
-artifact and rejects altered settings or software. Existing outputs and frozen
-files are never overwritten.
-
-These checks detect accidental drift; they do not prove that data were truly
-held out or that a supplied calibration is valid. Later physical work must retain
-session/flight identifiers in trial conditions, split independent recording
-sessions (not neighboring windows/frames), and document the selection procedure.
-Physical freezing requires declared calibrated uncertainty and the calibration
-artifact's SHA-256. M4 contains no physical producer or learned mapping that could
-satisfy that scientific requirement. Model/calibration contents and sensor
-settings must be identified in source metadata by the later integration layer.
-
-## Running the deterministic suite
-
-From the repository root with the existing environment:
+### Simulation Verification Commands
 
 ```bash
-.venv/bin/python -m src.experiments.simulate
-# Same short budget for A, B and C; exercises timeout recording.
-.venv/bin/python -m src.experiments.simulate --scenario no_target --acquisition-timeout 2
-# A development setting can be recorded and frozen explicitly:
-.venv/bin/python -m src.experiments.simulate --scenario accurate_small --fixed-half-width 24 \
-  --output runs/experiments/width24-dev --freeze runs/experiments/width24-frozen.json \
-  --selection-note "Synthetic mechanics check only; not physical baseline selection"
-# Exercise the frozen workflow using simulated inputs, still not scientific evidence:
-.venv/bin/python -m src.experiments.simulate --phase evaluation \
-  --frozen runs/experiments/width24-frozen.json --output runs/experiments/width24-eval
+# Run 15 matched A/B pairs (5 azimuths x 3 repeats) + 5 edge cases
+python3 scripts/project.py experiments --output runs/experiments/ab-dev \
+  --freeze runs/experiments/ab-frozen.json \
+  --selection-note "Synthetic v1.4.3 A/B mechanics verification only"
+
+# Replay frozen protocol in evaluation phase (still explicitly labeled SIMULATION ONLY)
+python3 scripts/project.py experiments --phase evaluation \
+  --frozen runs/experiments/ab-frozen.json --output runs/experiments/ab-eval
+
+# Cross-check CSV vs JSONL and reconstruct timing/pan metrics (retains failures/timeouts)
+python3 scripts/project.py inspect runs/experiments/ab-eval
+
+# Run Wilcoxon signed-rank + 95% bootstrap CI + exact McNemar analysis
+python3 scripts/project.py analyze-ab runs/experiments/ab-eval
 ```
 
-The default is ten deterministic conditions × three strategies. Every mode sees
-the same scene, cue publications, camera schedule and starting pose. Scripted
-DOA errors isolate strategy mechanics. M2 signal processing is already covered
-by M2/M3 validation; a new integration test also records actual M2 diagnostics
-while injecting uncertainty separately. The suite does not run YOLO/BoT-SORT
-inference or model acoustic UAV behavior. No random seed is used in the scripted
-A/B/C suite. The normal automated tests need no hardware, weights or media.
+## Recording Schemas (v1.4.3 Section 6)
 
-## Records and metrics
+### Live Session Directory (`src/logging_io/recorder.py`)
 
-New run directories under ignored `runs/experiments/` contain:
+```text
+runs/YYYY-MM-DD_run-NNN/
+  metadata.json      # mode, profile, calibration flags, config, status, drop counts
+  telemetry.csv      # pan/tilt cmd + encoder & ST3215 current/voltage/temp/load/status, cue, target
+  events.jsonl       # classifier, cue accept/reject, state transitions, fallback, safety warnings
+  video_frames.csv   # frame_id, time_source, t_frame, t_result, dropped_frames, FPS
+  audio.wav          # optional 6-channel raw 16 kHz ReSpeaker recording
+  video.avi          # optional local MJPEG recording
+```
 
-- `run.json`: run ID, phase, data provenance, full shared settings, versions,
-  hashes, frozen artifact, completion status and any incomplete trial IDs.
-- `events.jsonl`: trial start/stop/end, every delivered cue and diagnostics,
-  original visual observations/frame sizes, truth timestamps, state transitions,
-  planned sector/grid, issued viewpoint goals, last motion reference and feedback
-  at each tick, and explicit trial stop outcomes.
-  Invalid numeric input is represented by an explicit `nonfinite` object.
-- `trials.csv`: one row per completed attempt, including success, timeout, early
-  search failure, caller abort or exception. An interrupted process may leave a
-  start without an end; retain it and the run's incomplete-trial information.
+### Paired Trial Summary (`trials.csv`)
 
-Acquisition time is common-trigger to first M1-confirmed `TRACK`, including cue
-waiting, motion, settling and fallback. It is null for failed trials. The trigger
-requires the prepared common initial pose; preparation is outside the budget,
-unlike the historical M3 demo. Feedback is checked against the configured settle
-tolerance. The simulation starts exactly at pan 0° / initial tilt 0°.
+Every attempted trial (success, timeout, failure, abort, or error) produces one
+row containing the exact Technical Design v1.4.3 columns:
 
-`budget_penalized_cost_seconds` is acquisition time on success and the shared
-timeout budget for every non-acquisition, including early failure. This explicit
-descriptive convention preserves failure visibility; outcome, actual elapsed
-time, timeout flag and reason remain available for the later predeclared
-analysis. It is not a sophisticated final statistical estimator.
+- Core: `trial_id`, `condition_id`, `search_strategy`, `outcome`, `failure_reason`
+- Acoustic cue (null for Mode A): `t_start`, `t_end`, `drone_prob`, `azimuth_deg`,
+  `valid_pairs`, `rank`, `condition`, `residual_samples`, `cue_hit`, `cue_error_deg`
+- Acquisition & effort: `acquisition_start`, `acquisition_end`, `acquisition_time`,
+  `censored_acquisition_time`, `pan_travel_deg`, `total_pan_travel_deg`,
+  `measured_hfov_deg`, `fallback_count`, `search_point_count`, `target_track_coverage`
+- Safety/integrity: `timeout`, `acquisition_timeout_seconds`, `rejected_cue_count`,
+  `missing_feedback_samples`, `pan_travel_complete`, `terminal_state`,
+  `terminal_reason`, `exit_stop_confirmed`
 
-Pan travel sums absolute increments of valid sampled feedback, beginning with
-the pre-trigger pose. Acquisition travel and total trial travel are separate.
-Invalid/disconnected/stale feedback stays in raw records but does not become
-measured motion; missing samples are counted and mark travel incomplete. Real
-sampled feedback cannot reveal unobserved motion between measurements.
+## Statistical Analysis (`scripts/analyze_ab.py`)
 
-Raw absolute DOA error compares the cue's aligned base-frame direction with
-truth **at cue time**. `sector_miss` compares truth **at plan selection time**
-with the first selected sector, including its boundaries. Initial sector metrics
-are retained after fallback. With no accepted cue, DOA summary fields are null;
-received/rejected packets and available errors still remain in JSONL. A has no
-accepted acoustic cue. Ground truth never influences control decisions.
-
-`Trial` accepts existing `AcousticCue` and `TargetObservation` objects plus
-optional diagnostic dictionaries and ground truth. Use it as a context manager
-to stop on exit and preserve exceptions as trial outcomes. The virtual runner
-stops at acquisition or a terminal state; another caller can continue ticking
-for tracking validation without changing the first-acquisition measurement.
-All timestamps must share one time axis. A later hardware caller must prepare
-the pose and flush processor input buffers through the reset callbacks.
-
-The current file sink is synchronous for deterministic offline work. A physical
-control loop must put a bounded writer queue behind the `emit(record)` boundary,
-surface dropped/write-failed records, and measure recording load equally across
-strategies. M4 establishes neither real-time disk timing nor crash-proof storage.
-
-Use `python3 scripts/project.py inspect RUN_DIRECTORY` to cross-check raw records
-and CSV metrics without excluding failed/timeout attempts. Write/close failures
-propagate; trial cleanup attempts a stop and preserves the original exception.
-Run cleanup attempts both stream closes and records incomplete trial IDs/errors
-where storage remains writable. Metadata replacement protects the previous
-record against a partially written update. See the [handbook](handbook.md) for
-replay, output discovery and interruption recovery.
-
-## Evidence and remaining hardware work
-
-Exact assumptions and observed results are recorded in
-[the experiment log](experiments.md#m4--experimental-strategy--pre-hardware-research-prototype).
-Tests independently reconstruct time and pan metrics from JSONL, check equal
-B/C control traces when their extents match, preserve failed/timeout trials,
-and reject evaluation drift. A negative synthetic C-versus-B result is allowed.
-
-Still required: actual UMA-8 raw capture/channel geometry and sign; acoustic and
-camera base alignment; measured camera FOV/timing; real Waveshare commands,
-feedback and stop/watchdog tests; UAV audio/image data and detector validation;
-real uncertainty calibration and independent coverage checks; development-based
-B width selection; a frozen physical protocol and separate held-out flights.
+`scripts/analyze_ab.py` pairs trials by `condition_id` and computes:
+1. Paired `(Mode B − Mode A)` `censored_acquisition_time` median difference,
+   95% percentile bootstrap CI, and two-sided **Wilcoxon signed-rank test**.
+2. Paired `(Mode B − Mode A)` `pan_travel_deg` median difference, 95% bootstrap
+   CI, and Wilcoxon signed-rank test.
+3. Paired 15 s success rates via two-sided **exact McNemar test**.
+4. Mode B `cue_hit` rate, fallback/timeout counts, conditional success-only
+   medians, and diagnostic DOA angular error summary.

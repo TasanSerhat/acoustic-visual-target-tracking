@@ -1,5 +1,7 @@
 # Pre-hardware readiness review — 2026-09-17
 
+> **Historical note:** This review was recorded under the earlier v1.2 architecture prior to the Technical Design v1.4.3 migration. See [handbook.md](handbook.md) and [hardware/calibration.md](hardware/calibration.md) for the current v1.4.3 bring-up workflow.
+
 Scope: AGENTS, README, all current documents including technical design v1.2,
 all source, profiles, tests, requirements and CI. M1–M4 remain the approved
 pre-hardware application. No hardware/system or research-methodology change,
@@ -120,7 +122,7 @@ existed locally and were not added to Git.
 The repository is ready to pause pre-hardware feature work and proceed to
 procurement/controlled bring-up. Headless software validation and demonstrations
 are usable. Interactive presentation still needs the local desktop-library issue
-resolved. The [handbook](handbook.md#team-workflow-claims-and-physical-bring-up)
+resolved. The [handbook](handbook.md) and [hardware calibration checklist](hardware/calibration.md)
 gives the hardware sequence and adapter boundaries.
 
 Still physically unverified: UMA-8 RAW mapping/coordinates/channel response and
