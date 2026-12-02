@@ -1,0 +1,32 @@
+# Training configuration for single-channel 0.5 s Log-Mel DroneAudioCNN (v1.4.3 / 2209-A).
+# Run: python scripts/train_audio.py --config configs/audio_train.yaml
+manifest: data/drone_audio/splits/manifest.csv
+output_dir: runs/audio_train
+model_output: models/audio_cnn.pt
+
+audio:
+  sample_rate: 16000
+  window_seconds: 0.5               # 8000 samples
+  hop_seconds: 0.25                 # 50% overlap inside each recording session
+  n_fft: 512
+  hop_length: 160
+  n_mels: 64
+  f_min: 50.0
+  f_max: 7500.0
+
+augmentation:
+  # Train-only augmentation; never applied to validation or evaluation splits.
+  enable_train_only: true
+  time_shift_max_frac: 0.15
+  gain_db_range: [-6.0, 6.0]
+  gaussian_noise_snr_db: [5.0, 25.0]
+  noise_prob: 0.5
+
+training:
+  seed: 42
+  epochs: 25
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  threshold: 0.70
+  device: auto                      # auto | cpu | cuda:0

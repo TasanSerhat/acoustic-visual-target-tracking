@@ -1,7 +1,14 @@
-# Paths are relative to this file. The weights must already exist locally.
+# Early pipeline validation profile (COCO person — NOT the final drone detector).
+# Paths are relative to this file; weights must already exist locally.
 model: ../models/yolo11n.pt
-tracker: botsort.yaml
 target_class: person
-imgsz: 640
+imgsz: 960
 confidence: 0.35
 lock_frames: 3
+hfov_deg: 70.0
+vfov_deg: 43.0
+camera_sign: 1
+camera_offset_deg: 0.0
+tilt_sign: 1
+tilt_offset_deg: 0.0
+angle_gate_deg: 12.0

@@ -1,8 +1,7 @@
-"""A synchronous, one-frame-at-a-time detector/tracker with no media or UI ownership."""
+"""Synchronous full-frame YOLO11 detector + angle-space single-target tracker (v1.4.3)."""
 
 import os
 from dataclasses import dataclass
-from importlib.util import find_spec
 from pathlib import Path
 from time import monotonic, perf_counter
 
@@ -12,10 +11,9 @@ os.environ["YOLO_OFFLINE"] = "true"
 
 import numpy as np
 import torch
-import yaml
 
 from .config import VisionConfig
-from .target import Detection, TargetObservation, TargetSelector
+from .target import AngleSpaceTracker, Detection, TargetObservation
 
 
 @dataclass(frozen=True)
@@ -44,33 +42,33 @@ def select_device(requested: str = "auto") -> str:
 
 
 class VisionProcessor:
-    """Use one processor per sequential video; call reset() before another video.
+    """Full-frame YOLO11 detector paired with AngleSpaceTracker.
 
-    tracking=False is for independent still images (no IDs/target lock). Instances
-    are intentionally not shared across threads. Input is an OpenCV BGR uint8 frame.
+    Preserves the full camera FOV (no center cropping). Requires local .pt weights;
+    no BoT-SORT or `lap` dependency is used. Call reset() before a new sequence.
     """
 
     def __init__(self, config: VisionConfig, *, device: str = "auto", tracking: bool = True):
         self.config = config
         self.tracking = tracking
         self.device = select_device(device)
-        self._selector = TargetSelector(config.lock_frames)
+        self._tracker = AngleSpaceTracker(
+            lock_frames=config.lock_frames,
+            hfov_deg=config.hfov_deg,
+            vfov_deg=config.vfov_deg,
+            angle_gate_deg=config.angle_gate_deg,
+            camera_sign=config.camera_sign,
+            camera_offset_deg=config.camera_offset_deg,
+            tilt_sign=config.tilt_sign,
+            tilt_offset_deg=config.tilt_offset_deg,
+        )
         self._last_frame_id = -1
-        self._last_t_frame = None
+        self._last_t_frame: float | None = None
         model_path = Path(config.model)
         if not model_path.is_file():
             raise FileNotFoundError(f"Local model weights not found: {model_path}. Place weights there first.")
         if model_path.suffix.lower() != ".pt":
-            raise ValueError("This milestone supports local Ultralytics .pt detection weights")
-        if tracking:
-            if find_spec("lap") is None:
-                raise RuntimeError("BoT-SORT requires lap. Install the project requirements first.")
-            with Path(config.tracker).open() as stream:
-                tracker = yaml.safe_load(stream)
-            if not isinstance(tracker, dict) or tracker.get("tracker_type") != "botsort":
-                raise ValueError("The approved tracker profile must use tracker_type: botsort")
-            if tracker.get("with_reid") is not False:
-                raise ValueError("This milestone requires with_reid: false (no extra model downloads)")
+            raise ValueError("Supported detection weights must be local Ultralytics .pt files")
 
         from ultralytics import YOLO
 
@@ -81,9 +79,12 @@ class VisionProcessor:
         if self._model.task != "detect":
             raise ValueError("The supplied model must be an object detection model")
         names = self._model.names
-        matching = [index for index, name in names.items() if name == config.target_class]
+        target_lower = config.target_class.lower()
+        matching = [index for index, name in names.items() if str(name).lower() == target_lower]
         if len(matching) != 1:
-            raise ValueError(f"Model has no unique class named {config.target_class!r}")
+            raise ValueError(
+                f"Model has no unique class named {config.target_class!r} (available: {list(names.values())})"
+            )
         self.class_id = matching[0]
 
     @property
@@ -95,28 +96,28 @@ class VisionProcessor:
             torch.cuda.synchronize(self.device)
 
     def reset(self) -> None:
-        """Clear tracker IDs, camera motion history, target lock and frame ordering."""
-        predictor = self._model.predictor
-        if predictor is not None:
-            for tracker in getattr(predictor, "trackers", ()):
-                tracker.reset()
-        self._selector.reset()
+        """Clear single-target angle-space lock and frame ordering; keep weights loaded."""
+        self._tracker.reset()
         self._last_frame_id = -1
         self._last_t_frame = None
 
     def warmup(self, frame: np.ndarray) -> float:
-        """Run one unmeasured frame, then discard its complete tracking state."""
+        """Run one unmeasured frame, then discard tracker state."""
         started = perf_counter()
         self.process(frame, frame_id=0)
         self.reset()
         return perf_counter() - started
 
-    def process(self, frame: np.ndarray, *, frame_id: int, t_frame: float | None = None) -> FrameResult:
-        """t_frame is host monotonic read-completion time, not video PTS/exposure time.
-
-        Frame IDs must increase within a sequence. Missing/unconfirmed targets have
-        valid=False and no box; detections without an assigned ID remain visible.
-        """
+    def process(
+        self,
+        frame: np.ndarray,
+        *,
+        frame_id: int,
+        t_frame: float | None = None,
+        pan_at_frame_deg: float = 0.0,
+        tilt_at_frame_deg: float = 0.0,
+    ) -> FrameResult:
+        """Detect on full frame and associate the single target in world angle space."""
         if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
                 or frame.ndim != 3 or frame.shape[2] != 3 or 0 in frame.shape):
             raise ValueError("frame must be a nonempty HxWx3 BGR uint8 array")
@@ -130,22 +131,58 @@ class VisionProcessor:
             raise ValueError("t_frame must be an increasing host monotonic timestamp no later than now")
         self._synchronize()
         started = perf_counter()
-        args = dict(source=frame, classes=[self.class_id], conf=self.config.confidence,
-                    imgsz=self.config.imgsz, device=self.device, verbose=False,
-                    save=False, show=False)
-        if self.tracking:
-            result = self._model.track(**args, persist=True, tracker=str(self.config.tracker))[0]
-        else:
-            result = self._model.predict(**args)[0]
+        result = self._model.predict(
+            source=frame,
+            classes=[self.class_id],
+            conf=self.config.confidence,
+            imgsz=self.config.imgsz,
+            device=self.device,
+            verbose=False,
+            save=False,
+            show=False,
+        )[0]
         boxes = result.boxes.cpu()
-        ids = boxes.id.tolist() if boxes.is_track else [None] * len(boxes)
         detections = tuple(
-            Detection(tuple(map(float, box)), float(conf), int(cls), None if tid is None else int(tid))
-            for box, conf, cls, tid in zip(boxes.xyxy.tolist(), boxes.conf.tolist(), boxes.cls.tolist(), ids)
+            Detection(tuple(map(float, box)), float(conf), int(cls), None)
+            for box, conf, cls in zip(boxes.xyxy.tolist(), boxes.conf.tolist(), boxes.cls.tolist())
         )
         self._synchronize()
         t_result = monotonic()
-        target = self._selector.update(detections, frame_id=frame_id, t_frame=t_frame, t_result=t_result)
+        frame_size = (int(frame.shape[1]), int(frame.shape[0]))
+        if self.tracking:
+            target = self._tracker.update(
+                detections,
+                frame_id=frame_id,
+                t_frame=t_frame,
+                t_result=t_result,
+                frame_size=frame_size,
+                pan_at_frame_deg=pan_at_frame_deg,
+                tilt_at_frame_deg=tilt_at_frame_deg,
+            )
+            if target.valid and target.bbox is not None:
+                detections = tuple(
+                    Detection(d.bbox, d.confidence, d.class_id, target.target_id if d.bbox == target.bbox else None)
+                    for d in detections
+                )
+        else:
+            target = TargetObservation(
+                frame_id=frame_id,
+                t_frame=t_frame,
+                t_result=t_result,
+                pan_at_frame_deg=float(pan_at_frame_deg),
+                tilt_at_frame_deg=float(tilt_at_frame_deg),
+                target_bearing_deg=None,
+                target_elevation_deg=None,
+                target_id=None,
+                bbox=None,
+                confidence=None,
+                valid=False,
+            )
         self._last_frame_id, self._last_t_frame = frame_id, t_frame
-        return FrameResult(frame_id, detections, target, (perf_counter() - started) * 1000,
-                           float(result.speed["inference"]))
+        return FrameResult(
+            frame_id=frame_id,
+            detections=detections,
+            target=target,
+            processing_ms=(perf_counter() - started) * 1000.0,
+            inference_ms=float(result.speed["inference"]),
+        )

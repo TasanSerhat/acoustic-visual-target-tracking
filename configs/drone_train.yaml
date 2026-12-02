@@ -1,0 +1,25 @@
+# Drone detector training & feature-level distillation config (v1.4.3 / 2209-A).
+# Safe defaults for the laptop RTX 4060 (8 GB VRAM); for teacher/student on 8 GB use
+# `--batch 4`, and on the university lab RTX 5070 (12 GB VRAM) use `--batch 16`.
+# Run: python scripts/train_vision.py --config configs/drone_train.yaml --mode baseline|teacher|student
+dataset: data/drone_vision/yolo/dataset.yaml
+output_project: runs/vision_train
+imgsz: 960                          # Full-frame starting resolution (1280 optional pilot)
+epochs: 80
+batch: 8                            # Safe default on 8 GB VRAM @ imgsz=960 (override with --batch)
+amp: true                           # FP16 mixed precision for faster training and lower VRAM
+cache: false                        # Avoid exhausting host RAM on large image datasets
+patience: 20                        # Early stopping patience in epochs
+device: auto                        # auto | cpu | 0
+workers: 4
+seeds: [0, 1, 2]                    # 3-seed protocol (mean +/- std per TÜBİTAK 2209-A)
+
+# Local base weights (download during setup; offline runtime never auto-downloads).
+baseline_weights: models/yolo11n.pt
+teacher_weights: models/yolo11m.pt
+student_base_weights: models/yolo11n.pt
+
+# Ultralytics built-in feature-level distillation weight (supported in ultralytics 8.4.153).
+distillation:
+  dis: 6.0                          # Feature distillation loss weight (tune on val if needed)
+  teacher_checkpoint: runs/vision_train/teacher_seed0/weights/best.pt

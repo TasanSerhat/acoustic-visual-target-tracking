@@ -1,6 +1,7 @@
 """Run with: python -m src.vision --source data/example.mp4"""
 
 import argparse
+from dataclasses import replace
 import sys
 from pathlib import Path
 
@@ -18,9 +19,12 @@ def positive_int(text: str) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Local person detection (images) and BoT-SORT tracking (video).")
+    parser = argparse.ArgumentParser(description="Full-frame YOLO11 detection and angle-space single-target tracking.")
     parser.add_argument("--source", type=Path, required=True, help="Local image or prerecorded video")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Vision YAML profile")
+    parser.add_argument("--model", type=Path, help="Optional override for local .pt weights path")
+    parser.add_argument("--target-class", help="Optional override for model class name (case-insensitive)")
+    parser.add_argument("--conf", type=float, help="Optional override for detection confidence threshold")
     parser.add_argument("--device", default="auto", help="auto (CUDA if available), cpu, cuda, or cuda:N")
     parser.add_argument("--output", type=Path, help="New output directory; default: runs/vision/<timestamp>")
     parser.add_argument("--show", action="store_true", help="Open an OpenCV preview (Q/Escape exits)")
@@ -30,7 +34,18 @@ def main() -> int:
     try:
         from .runner import run
 
-        run(source=args.source, config=load_config(args.config), device=args.device,
+        cfg = load_config(args.config)
+        overrides = {}
+        if args.model is not None:
+            overrides["model"] = args.model.expanduser().resolve()
+        if args.target_class is not None:
+            overrides["target_class"] = args.target_class
+        if args.conf is not None:
+            overrides["confidence"] = args.conf
+        if overrides:
+            cfg = replace(cfg, **overrides)
+
+        run(source=args.source, config=cfg, device=args.device,
             output=args.output, show=args.show, save_media=not args.no_save_media,
             max_frames=args.max_frames)
     except (OSError, ValueError, RuntimeError, ImportError, yaml.YAMLError, cv2.error) as error:

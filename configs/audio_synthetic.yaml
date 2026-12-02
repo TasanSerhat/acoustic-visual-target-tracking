@@ -1,29 +1,30 @@
-# SYNTHETIC ONLY: hypothetical regular hexagon of radius 0.040 m.
-# These are NOT measured UMA-8 positions and NOT an established USB channel map.
-geometry_label: Synthetic regular hexagon, 40 mm radius; not UMA-8 calibration
+# SYNTHETIC ONLY: hypothetical 4-microphone planar square (46 mm side, ~65 mm diagonal).
+# These are NOT measured ReSpeaker Mic Array v2.0 capsule coordinates or a verified USB map.
+# Aliasing limit for 65 mm max baseline at 343 m/s is ~2636 Hz (> 2500 Hz upper band).
+geometry_label: Synthetic 4-mic planar square (~46 mm side); not ReSpeaker v2.0 calibration
 positions_m:
-  - [0.040, 0.0]
-  - [0.020, 0.03464101615137755]
-  - [-0.020, 0.03464101615137755]
-  - [-0.040, 0.0]
-  - [-0.020, -0.03464101615137755]
-  - [0.020, -0.03464101615137755]
-channel_indices: [0, 1, 2, 3, 4, 5]
-sample_rate: 48000
-window_size: 2048
-hop_size: 1024
+  - [0.023, 0.023]
+  - [-0.023, 0.023]
+  - [-0.023, -0.023]
+  - [0.023, -0.023]
+channel_indices: [0, 1, 2, 3]
+classifier_channel: 0
+sample_rate: 16000
+window_size: 1024
+hop_size: 512
 sound_speed: 343.0
-band_hz: [300.0, 3000.0]
-interpolation: 8
-# All gates below are experimental algorithm settings, not physical calibration.
+band_hz: [300.0, 2500.0]
+interpolation: 16
 min_peak_separation: 0.05
-residual_threshold_samples: 1.0
-min_pairs: 6
+residual_threshold_samples: 0.5
+min_valid_pairs: 4
 min_horizontal_norm: 0.2
 max_horizontal_norm: 1.2
 max_geometry_condition: 100.0
 rms_floor: 1.0e-8
-residual_scale_samples: 1.0
 history_size: 3
 max_output_hz: 10.0
-max_history_gap_seconds: 0.1
+max_history_gap_seconds: 0.15
+classifier_window_seconds: 0.5
+drone_prob_threshold: 0.70
+prob_smoothing_windows: 3

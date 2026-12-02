@@ -1,0 +1,12 @@
+# Ultralytics single-class drone dataset template (session-split; no frame leakage).
+# Generate splits with: python scripts/prepare_dataset.py vision ...
+# That command also writes data/drone_vision/yolo/dataset.yaml with an absolute path.
+# Include hard negatives (birds, aircraft, kites, branches/sky) as empty-label images.
+path: data/drone_vision/yolo
+train: images/train
+val: images/val
+test: images/test
+
+nc: 1
+names:
+  0: drone

@@ -1,0 +1,41 @@
+# Hardware calibration template (Technical Design v1.4.3).
+# IMPORTANT: `calibrated: false` marks all numbers below as UNVERIFIED PLACEHOLDERS.
+# Do not treat them as measured ReSpeaker v2.0, A4Tech PK-925H, or ST3215 calibration.
+# Complete physical measurements via scripts/calibrate_audio.py, scripts/calibrate_camera.py,
+# and scripts/setup_servos.py, then update this file and set `calibrated: true`.
+
+calibrated: false
+calibration_date: null
+notes: "Placeholder template only — replace with physical measurements before experiments."
+
+audio:
+  geometry_label: "UNMEASURED PLACEHOLDER 4-mic square (replace with real ReSpeaker capsule XY)"
+  # Measured (x forward, y right) positions in metres for raw channels 1..4.
+  # Board diameter (70 mm) is NOT capsule spacing; measure physical capsule centers.
+  positions_m:
+    - [0.023, 0.023]
+    - [-0.023, 0.023]
+    - [-0.023, -0.023]
+    - [0.023, -0.023]
+  # ReSpeaker 6-channel raw firmware: ch0=ASR, ch1-4=raw mics, ch5=playback.
+  channel_indices: [1, 2, 3, 4]
+  classifier_channel: 1
+  # Array-to-pan mounting calibration verified with 0 deg and +/-30 deg sound sources.
+  audio_sign: 1
+  audio_offset_deg: 0.0
+
+camera:
+  # Manufacturer lists 70 deg without specifying H/V axis; measure true HFOV/VFOV in pilot.
+  hfov_deg: 70.0
+  vfov_deg: 43.0
+  camera_sign: 1
+  camera_offset_deg: 0.0
+  tilt_sign: 1
+  tilt_offset_deg: 0.0
+
+servo:
+  # Record individual ST3215 midpoint/zero encoder ticks (0..4095) and positive right/up signs.
+  pan_zero_tick: 2048
+  tilt_zero_tick: 2048
+  pan_sign: 1
+  tilt_sign: 1

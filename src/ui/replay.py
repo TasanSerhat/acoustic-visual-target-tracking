@@ -1,4 +1,4 @@
-"""Read-only M4 replay with OpenCV; schematic observations are never camera video.
+"""Read-only Mode A/B replay and reusable OpenCV snapshot renderer (v1.4.3).
 
 SPACE play/pause, R restart the selected trial, Q/Escape quit. Playback starts
 paused. --render writes its last view without needing a graphical display.
@@ -21,9 +21,12 @@ def replay_ticks(directory: Path, trial_id: str | None = None):
     selected = trial_id
     start = acquired = None
     last = None
-    size = input_size = None
-    input_id = displayed_id = None
+    frame_size = None
     found = False
+    meta = json.loads((Path(directory) / "run.json").read_text())
+    sim = meta.get("protocol", {}).get("sources", {}).get("simulation")
+    if isinstance(sim, dict) and "width" in sim and "height" in sim:
+        frame_size = (sim["width"], sim["height"])
     with (Path(directory) / "events.jsonl").open() as stream:
         for number, line in enumerate(stream, 1):
             try:
@@ -38,23 +41,20 @@ def replay_ticks(directory: Path, trial_id: str | None = None):
             kind = row["type"]
             if kind == "trial_start":
                 start = row["t"]
-            elif kind == "input":
-                input_size = row["frame_size"]
-                input_id = (row.get("observation") or {}).get("frame_id")
             elif kind == "tick":
                 if start is None:
                     raise ValueError("Replay tick has no trial_start")
                 if row["snapshot"]["state"] == "TRACK" and acquired is None:
                     acquired = row["t"] - start
-                target_id = (row["snapshot"].get("target") or {}).get("frame_id")
-                if target_id is not None and target_id == input_id:
-                    size = input_size
-                elif target_id != displayed_id:
-                    size = None
-                displayed_id = target_id
-                last = {"snapshot": row["snapshot"], "trial_id": selected, "frame_size": size,
-                        "elapsed": row["t"] - start, "acquired": acquired,
-                        "travel": row["cumulative_pan_travel_deg"], "outcome": "in progress"}
+                last = {
+                    "snapshot": row["snapshot"],
+                    "trial_id": selected,
+                    "frame_size": frame_size,
+                    "elapsed": row["t"] - start,
+                    "acquired": acquired,
+                    "travel": row["cumulative_pan_travel_deg"],
+                    "outcome": "in progress",
+                }
                 yield last
             elif kind == "trial_end" and last is not None:
                 yield {**last, "outcome": row["outcome"], "exit_stop": row["exit_stop_confirmed"]}
@@ -64,49 +64,70 @@ def replay_ticks(directory: Path, trial_id: str | None = None):
     yield {**last, "outcome": "INCOMPLETE RECORDING"}
 
 
-def number(value, suffix=""):
-    return f"{value:.2f}{suffix}" if finite(value) else "unavailable"
+def number(value, suffix: str = "") -> str:
+    return f"{value:.2f}{suffix}" if finite(value) else "n/a"
 
 
-def render_snapshot(snapshot, *, trial_id, label, frame_size=None, elapsed=None,
-                    acquired=None, travel=None, outcome="in progress", exit_stop=None,
-                    observation_max_age=0.3, frame=None, frame_id=None):
-    """Pure view boundary for a SystemSnapshot and optional matching BGR frame.
+def _axis_dict(joints: dict, axis: str) -> dict:
+    value = joints.get(axis)
+    if isinstance(value, dict):
+        return value
+    return {"angle_deg": joints.get(f"{axis}_deg")}
 
-    Future live callers can supply the same snapshot and actual processed frame.
-    An overlay requires matching ID, dimensions, freshness and valid observation.
-    The view never fabricates measurements or sends commands to an adapter.
+
+def render_snapshot(
+    snapshot,
+    *,
+    trial_id: str,
+    label: str,
+    frame_size=None,
+    elapsed=None,
+    acquired=None,
+    travel=None,
+    outcome: str = "in progress",
+    exit_stop=None,
+    frame_stale_timeout_s: float = 1.0,
+    frame=None,
+    frame_id=None,
+    recent_events: tuple[str, ...] | None = None,
+    record_error: str | None = None,
+):
+    """Pure OpenCV view for a SystemSnapshot and optional matching BGR frame (v1.4.3).
+
+    Never mutates input frames, never fabricates stale target boxes, and never
+    writes servo commands.
     """
     s = asdict(snapshot) if is_dataclass(snapshot) else snapshot
     if frame is not None and (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
                               or frame.ndim != 3 or frame.shape[2] != 3 or not frame.size):
         raise ValueError("Display frame must be nonempty BGR uint8")
-    canvas = np.full((720, 1120, 3), (25, 28, 33), dtype=np.uint8)
-    white, muted, accent = (230, 232, 235), (160, 172, 185), (100, 215, 150)
+    canvas = np.full((760, 1200, 3), (24, 27, 32), dtype=np.uint8)
+    white, muted, accent, warn = (232, 235, 238), (158, 170, 184), (95, 215, 145), (80, 165, 255)
 
-    def text(message, x, y, color=white, scale=0.53):
-        # HighGUI's built-in font is ASCII; truncate labels within this fixed view.
+    def text(message, x, y, color=white, scale=0.50):
         message = str(message).encode("ascii", "replace").decode()
-        cv2.putText(canvas, message[:105], (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
+        cv2.putText(canvas, message[:110], (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
 
-    text("ACOUSTIC / VISUAL TRACKING  |  RECORDED REPLAY", 24, 32, accent, 0.7)
-    text(label, 24, 59, (90, 190, 255))
-    text(f"Trial: {trial_id}", 24, 84)
-    left, top, width, height = 24, 126, 560, 350
-    cv2.rectangle(canvas, (left, top), (left + width, top + height), (53, 59, 68), -1)
+    rec_tag = "  [REC]" if s.get("record_state") else ""
+    text(f"DRONE ACOUSTIC-VISUAL TRACKING (v1.4.3){rec_tag}", 24, 30, accent, 0.68)
+    text(label, 24, 56, warn, 0.50)
+    text(f"Run/Trial: {trial_id}", 24, 80, white, 0.50)
+
+    left, top, width, height = 24, 118, 600, 360
+    cv2.rectangle(canvas, (left, top), (left + width, top + height), (50, 56, 65), -1)
     target = s.get("target") or {}
     age = s.get("observation_age")
-    fresh = finite(age) and 0 <= age <= observation_max_age + 1e-9
+    fresh = finite(age) and 0.0 <= age <= frame_stale_timeout_s + 1e-9
     same_frame = (frame is None or (frame_id == target.get("frame_id")
-                                   and frame_size is not None
-                                   and tuple(frame_size) == (frame.shape[1], frame.shape[0])))
+                                    and frame_size is not None
+                                    and tuple(frame_size) == (frame.shape[1], frame.shape[0])))
     if frame is not None:
-        # Preserve aspect ratio for real frames and their observation coordinates.
         ratio = min(width / frame.shape[1], height / frame.shape[0])
         width, height = round(frame.shape[1] * ratio), round(frame.shape[0] * ratio)
         canvas[top:top + height, left:left + width] = cv2.resize(frame, (width, height))
-    text("MATCHED FRAME" if frame is not None and same_frame else
-         "FRAME / NO MATCHED OVERLAY" if frame is not None else "OBSERVATION SCHEMATIC / NO CAMERA VIDEO", left, 111, muted)
+    text("LIVE / MATCHED FRAME" if frame is not None and same_frame else
+         "FRAME / NO MATCHED OVERLAY" if frame is not None else "OBSERVATION SCHEMATIC (NO CAMERA VIDEO)",
+         left, 106, muted, 0.46)
     cv2.drawMarker(canvas, (left + width // 2, top + height // 2), muted, cv2.MARKER_CROSS, 16, 1)
     box = target.get("bbox")
     good_size = (isinstance(frame_size, (list, tuple)) and len(frame_size) == 2
@@ -114,41 +135,59 @@ def render_snapshot(snapshot, *, trial_id, label, frame_size=None, elapsed=None,
     if (target.get("valid") and fresh and same_frame and good_size
             and isinstance(box, (list, tuple)) and len(box) == 4 and all(finite(v) for v in box)
             and 0 <= box[0] < box[2] <= frame_size[0] and 0 <= box[1] < box[3] <= frame_size[1]):
-        x1, y1, x2, y2 = [round(v * scale) for v, scale in zip(box, (width / frame_size[0], height / frame_size[1]) * 2)]
+        x1, y1, x2, y2 = [round(v * sc) for v, sc in zip(box, (width / frame_size[0], height / frame_size[1]) * 2)]
         cv2.rectangle(canvas, (left + x1, top + y1), (left + x2, top + y2), accent, 2)
-    text(f"Frame {target.get('frame_id')} | age {number(age, ' s')} | "
-         f"{'fresh' if fresh else 'STALE / unavailable'}", left, 500, muted)
+        tag = f"ID {target.get('target_id')} {number(target.get('confidence'))} brg={number(target.get('target_bearing_deg'), 'd')}"
+        text(tag, left + x1, max(top + 16, top + y1 - 6), accent, 0.45)
 
-    cue, joints, command, plan = (s.get(k) or {} for k in ("accepted_cue", "joints", "command", "search_plan"))
+    age_ms = age * 1000.0 if finite(age) else None
+    text(f"Frame {target.get('frame_id')} | age {number(age_ms, ' ms')} | "
+         f"cap {number(s.get('capture_fps'), ' FPS')} | inf {number(s.get('inference_fps'), ' FPS')} | "
+         f"{'FRESH' if fresh else 'STALE/NONE'}", left, 504, muted, 0.46)
+
+    cue = s.get("accepted_cue") or s.get("acoustic_cue") or {}
+    joints = s.get("joints") or {}
+    pan_ax = _axis_dict(joints, "pan")
+    tilt_ax = _axis_dict(joints, "tilt")
+    command = s.get("command") or {}
+    plan = s.get("search_plan") or {}
     sector = plan.get("sector")
-    sector_text = " to ".join(number(v) for v in sector) if sector else "unavailable"
-    cue_age = s["t"] - cue["t"] if finite(cue.get("t")) else None
-    lines = [f"Strategy: {s.get('search_strategy')}", f"State: {s.get('state')}",
-             f"Reason: {s.get('reason')}",
-             f"Locked ID: {s.get('locked_target_id')}  input valid: {target.get('valid', False)}",
-             f"Elapsed: {number(elapsed, ' s')}  acquired: {number(acquired, ' s')}",
-             f"Accepted DOA: {number(cue.get('azimuth_deg'), ' deg')}",
-             f"Cue quality: {number(cue.get('quality'))} (diagnostic)",
-             f"Supplied uncertainty: {number(cue.get('uncertainty_deg'), ' deg')}",
-             f"Accepted cue age: {number(cue_age, ' s')} / latched plan",
-             f"Sector: {sector_text} deg ({plan.get('kind', 'none')})",
-             f"Half width: {number(plan.get('half_width_deg'), ' deg')}  step: {s.get('search_step')}",
-             f"Feedback pan/tilt: {number(joints.get('pan_deg'))} / {number(joints.get('tilt_deg'))}",
-             f"Command pan/tilt: {number(command.get('pan_deg'))} / {number(command.get('tilt_deg'))}",
-             f"Feedback connected: {joints.get('connected', 'unavailable')}",
-             f"Pan travel: {number(travel, ' deg')}",
-             f"Stop confirmed: {s.get('stop_confirmed')}  exit: {exit_stop}",
-             f"Recorded outcome: {outcome}"]
+    sector_text = " to ".join(number(v) for v in sector) if sector else "n/a"
+
+    lines = [
+        f"Mode: {s.get('search_strategy')}   State: {s.get('state')}",
+        f"Reason: {s.get('reason')}",
+        f"Target ID: {s.get('locked_target_id')}  valid: {target.get('valid', False)}  brg: {number(target.get('target_bearing_deg'), ' deg')}",
+        f"Elapsed: {number(elapsed, ' s')}  acquired: {number(acquired, ' s')}  cue_hit: {s.get('cue_hit')}",
+        f"--- Audio (ReSpeaker 4 raw ch) ---",
+        f"drone_prob: {number(cue.get('drone_prob'))}  azimuth: {number(cue.get('azimuth_deg'), ' deg')}  valid: {cue.get('valid')}",
+        f"pairs: {cue.get('valid_pairs')}  rank: {cue.get('rank')}  cond: {number(cue.get('condition'))}  res: {number(cue.get('residual_samples'), ' smp')}",
+        f"window: [{number(cue.get('t_start'))}, {number(cue.get('t_end'))}] s",
+        f"--- Search ---",
+        f"Sector: {sector_text} deg ({plan.get('kind', 'none')})  h={number(plan.get('half_width_deg'), ' deg')}  step={s.get('search_step')}",
+        f"--- ST3215 Pan-Tilt (Adapter A) ---",
+        f"Cmd pan/tilt: {number(command.get('pan_deg'))} / {number(command.get('tilt_deg'))} deg  bus: {joints.get('connected', 'n/a')}",
+        f"Pan  enc={number(pan_ax.get('angle_deg'), 'd')}  I={number(pan_ax.get('current_mA'), 'mA')}  V={number(pan_ax.get('voltage_V'), 'V')}  T={number(pan_ax.get('temp_C'), 'C')} st={pan_ax.get('status')}",
+        f"Tilt enc={number(tilt_ax.get('angle_deg'), 'd')}  I={number(tilt_ax.get('current_mA'), 'mA')}  V={number(tilt_ax.get('voltage_V'), 'V')}  T={number(tilt_ax.get('temp_C'), 'C')} st={tilt_ax.get('status')}",
+        f"Pan travel: {number(travel, ' deg')}  stop_ok: {s.get('stop_confirmed')}  exit: {exit_stop}",
+        f"Outcome: {outcome}",
+    ]
+    if record_error:
+        lines.append(f"RECORD ERROR: {record_error}")
     for index, line in enumerate(lines):
-        text(line, 608, 122 + index * 24, accent if index == 1 else white, 0.49)
-    text("Events in this recorded tick:", 24, 545, muted)
-    for index, event in enumerate(s.get("events", ())[-5:]):
-        text(event, 24, 568 + index * 21, scale=0.48)
-    text("SPACE play/pause   R restart replay   Q quit  |  Monitoring only; no motor commands", 24, 702, muted)
+        col = accent if index == 0 else warn if line.startswith("RECORD ERROR") else white
+        text(line, 646, 118 + index * 24, col, 0.46)
+
+    events = list(recent_events if recent_events is not None else s.get("events", ()))[-5:]
+    text("Recent events (last 5):", 24, 545, muted, 0.48)
+    for index, event in enumerate(events):
+        text(event, 24, 570 + index * 23, warn if "warning" in str(event) or "fault" in str(event) else white, 0.46)
+    text("SPACE start/stop(play/pause)   R record(restart)   N new trial   Q safe stop/quit  |  Emergency stop: physical 12V switch",
+         24, 738, muted, 0.46)
     return canvas
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--trial", help="Recorded trial ID; default is the first trial")
@@ -158,18 +197,21 @@ def main():
     args = parser.parse_args()
     ticks = None
     opened = False
+    window = "Drone acoustic-visual tracking replay"
     try:
         meta = json.loads((args.run / "run.json").read_text())
-        label = f"{meta['data_kind'].upper()} | {meta['phase']} | run {meta['status']} | uncertainty: {meta['protocol']['uncertainty_source']}"
+        label = f"{meta['data_kind'].upper()} | {meta['phase']} | run {meta['status']}"
         if args.max_frames is not None and args.max_frames < 1:
             raise ValueError("max-frames must be positive")
         if args.render and (args.render.suffix.lower() != ".png" or args.render.exists()):
             raise ValueError("--render requires a new .png file")
         ticks = replay_ticks(args.run, args.trial)
         item = next(ticks)
+        stale_s = meta["protocol"]["integration"].get("frame_stale_timeout_s", 1.0)
+
         def render():
-            return render_snapshot(**item, label=label,
-                                   observation_max_age=meta["protocol"]["integration"]["observation_max_age"])
+            return render_snapshot(**item, label=label, frame_stale_timeout_s=stale_s)
+
         if args.render:
             for item in ticks:
                 pass
@@ -181,7 +223,6 @@ def main():
             print(args.render.resolve())
             return 0
         ensure_display()
-        window = "Capstone recorded replay"
         cv2.namedWindow(window, cv2.WINDOW_NORMAL)
         opened = True
         playing, end, shown = args.play, False, 0

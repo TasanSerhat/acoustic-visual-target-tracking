@@ -1,78 +1,48 @@
-"""Search mechanics and common cue gate, independent of models and hardware."""
+"""Two-mode (Mode A: VISION_ONLY, Mode B: AUDIO_GUIDED) search policy tests (v1.4.3)."""
 
 from dataclasses import replace
 import unittest
 
 from src.audio.processor import AcousticCue
-from src.integration.strategies import ExtentRule, SearchPolicy, SearchStrategy, make_plan
-from test_integration import Harness
+from src.integration.strategies import SearchPolicy, SearchStrategy, make_plan
 
 
 class StrategyTests(unittest.TestCase):
     def setUp(self):
-        self.policy = SearchPolicy(30)
-        self.cue = AcousticCue(0.1, 5, 0.9, 50, True)
+        self.policy = SearchPolicy(cue_half_width_deg=15.0)
+        self.cue = AcousticCue(0.036, 0.1, 0.85, 25.0, 6, 2, 1.4, 0.05, True)
 
-    def plan(self, mode, cue=None, **kwargs):
-        return make_plan(mode, self.policy, (-60, 60), 40,
-                         cue=self.cue if cue is None else cue, center_deg=5, **kwargs)
+    def test_only_mode_a_and_mode_b_exist_no_mode_c(self):
+        self.assertEqual({s.value for s in SearchStrategy}, {"VISION_ONLY", "AUDIO_GUIDED"})
 
-    def test_expansion_avoids_sector_miss_without_changing_doa(self):
-        fixed = self.plan(SearchStrategy.AUDIO_FIXED)
-        adaptive = self.plan(SearchStrategy.AUDIO_ADAPTIVE)
-        self.assertEqual(fixed.sector, (-25, 35))
-        self.assertEqual(adaptive.sector, (-45, 55))
-        self.assertEqual(fixed.center_deg, adaptive.center_deg)
-        self.assertLess(fixed.sector[1], 50)
-        self.assertLessEqual(50, adaptive.sector[1])
+    def test_mode_b_uses_fixed_half_width_clipped_to_sector(self):
+        plan = make_plan(SearchStrategy.AUDIO_GUIDED, self.policy, (-60, 60), 40, cue=self.cue, center_deg=25.0)
+        self.assertEqual(plan.kind, "initial")
+        self.assertEqual(plan.half_width_deg, 15.0)
+        self.assertEqual(plan.sector, (10.0, 40.0))
+        # Single 40 deg FOV covers 30 deg local sector -> no redundant stops!
+        self.assertEqual(plan.grid_deg, (25.0,))
 
-    def test_narrow_uncertainty_reduces_planned_views_and_extent_is_explicit(self):
-        small = replace(self.cue, uncertainty_deg=5)
-        self.assertLess(len(self.plan(SearchStrategy.AUDIO_ADAPTIVE, small).grid_deg),
-                        len(self.plan(SearchStrategy.AUDIO_FIXED, small).grid_deg))
-        self.assertEqual(ExtentRule()(5), 5)  # No hidden +3 degrees.
-        rule = ExtentRule(scale=2, margin_deg=1, minimum_deg=4, maximum_deg=40)
-        self.assertEqual([rule(x) for x in (0, 10, 50)], [4, 21, 40])
+        boundary = make_plan(SearchStrategy.AUDIO_GUIDED, self.policy, (-60, 60), 40, cue=self.cue, center_deg=55.0)
+        self.assertEqual(boundary.sector, (40.0, 60.0))
+        self.assertEqual(boundary.half_width_deg, 15.0)
 
-    def test_zero_uncertainty_and_boundary_clipping_are_explicit(self):
-        zero = self.plan(SearchStrategy.AUDIO_ADAPTIVE, replace(self.cue, uncertainty_deg=0))
-        self.assertEqual(zero.sector, (5, 5))
-        self.assertEqual(zero.grid_deg, (5,))
-        boundary = make_plan(SearchStrategy.AUDIO_FIXED, self.policy, (-60, 60), 40,
-                             cue=self.cue, center_deg=55)
-        self.assertEqual(boundary.half_width_deg, 30)
-        self.assertEqual(boundary.sector, (25, 60))
+    def test_mode_a_and_fallback_cover_full_sector_and_ignore_bad_cue(self):
+        bad = replace(self.cue, azimuth_deg=None, valid=False)
+        a = make_plan(SearchStrategy.VISION_ONLY, self.policy, (-60, 60), 40, cue=bad)
+        fb = make_plan(SearchStrategy.AUDIO_GUIDED, self.policy, (-60, 60), 40, cue=bad, fallback=True)
+        self.assertEqual(a.sector, (-60.0, 60.0))
+        self.assertEqual(a.sector, fb.sector)
+        self.assertEqual(a.grid_deg, fb.grid_deg)
+        self.assertEqual(fb.kind, "fallback")
 
-    def test_vision_and_fallback_ignore_bad_cue_and_use_same_full_sector(self):
-        bad = replace(self.cue, azimuth_deg=float("nan"), uncertainty_deg=None, valid=False)
-        a = self.plan(SearchStrategy.VISION_ONLY, bad)
-        fallback = self.plan(SearchStrategy.AUDIO_ADAPTIVE, bad, fallback=True)
-        self.assertEqual(a.sector, fallback.sector)
-        self.assertEqual(a.grid_deg, fallback.grid_deg)
-
-    def test_configuration_and_uncertainty_validation(self):
+    def test_invalid_policy_and_invalid_cue_rejected(self):
         for width in (0, -1, 181, True, float("nan")):
             with self.subTest(width=width), self.assertRaises(ValueError):
                 SearchPolicy(width)
-        for uncertainty in (None, -1, True, float("nan"), 181):
-            cue = replace(self.cue, uncertainty_deg=uncertainty)
-            self.assertFalse(self.policy.accepts_uncertainty(cue))
-            for mode in (SearchStrategy.AUDIO_FIXED, SearchStrategy.AUDIO_ADAPTIVE):
-                with self.subTest(mode=mode, uncertainty=uncertainty), self.assertRaises(ValueError):
-                    self.plan(mode, cue)
-
-    def test_b_and_c_have_identical_rejection_and_consistency_gates(self):
-        results = []
-        for mode in (SearchStrategy.AUDIO_FIXED, SearchStrategy.AUDIO_ADAPTIVE):
-            h = Harness()
-            h.coordinator.strategy = mode
-            h.coordinator.search_policy = self.policy
-            events = []
-            for u in (None, -1, 50, 50, 50):
-                events.extend(h.step(cue=h.cue(5, uncertainty_deg=u)).events)
-            self.assertEqual(h.result.state, "SLEW")
-            results.append((h.now, h.result.accepted_cue, events))
-        self.assertEqual(results[0], results[1])
+        bad = replace(self.cue, valid=False)
+        with self.assertRaises(ValueError):
+            make_plan(SearchStrategy.AUDIO_GUIDED, self.policy, (-60, 60), 40, cue=bad, center_deg=10.0)
 
 
 if __name__ == "__main__":

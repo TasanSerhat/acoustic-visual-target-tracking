@@ -1,4 +1,4 @@
-"""Ideal plane-wave fixtures, not a model or measurement of the UMA-8.
+"""Ideal plane-wave fixtures, not a model or measurement of ReSpeaker v2.0.
 
 Signals use an arbitrary amplitude scale and rectangular spectral band. There is
 one far-field source, no reflections, no channel response mismatch and no clock
@@ -29,14 +29,14 @@ def simulate_plane_wave(
     azimuth_deg: float,
     *,
     n_samples: int,
-    sample_rate: int = 48000,
+    sample_rate: int = 16000,
     sound_speed: float = 343.0,
-    band_hz: tuple[float, float] = (300.0, 3000.0),
+    band_hz: tuple[float, float] = (300.0, 2500.0),
     snr_db: float | None = None,
     seed: int = 0,
     elevation_deg: float = 0.0,
 ) -> SyntheticRecording:
-    """Return ``(samples, 6)`` float32 data for six supplied XY positions.
+    """Return ``(n_samples, M)`` float32 data for M >= 3 supplied XY positions.
 
     x points forward, y right, and positive azimuth points right. Arrival times
     relative to the array origin are ``-dot(position, direction) / sound_speed``.
@@ -48,19 +48,14 @@ def simulate_plane_wave(
     segment is taken with guard space larger than every arrival-time shift. The
     returned segment therefore never crosses the periodic realization boundary.
     No integer-delay rounding or circular shift of the returned frame is used.
-
-    The clean source has combined-channel RMS 0.1 in arbitrary units. If requested,
-    independent Gaussian noise in the same spectral band is scaled separately per
-    channel to the requested finite-segment signal/noise power ratio. Measured SNR
-    includes float32 rounding and is relative to the matching clean call with the
-    same seed. None means no added noise. This is neither UAV audio nor UMA-8 data.
     """
     try:
         positions = np.asarray(positions_m, dtype=np.float64)
     except (TypeError, ValueError) as error:
-        raise ValueError("positions_m must be six finite XY positions in metres") from error
-    if positions.shape != (6, 2) or not np.isfinite(positions).all():
-        raise ValueError("positions_m must be six finite XY positions in metres")
+        raise ValueError("positions_m must be finite XY positions in metres") from error
+    if positions.ndim != 2 or positions.shape[1] != 2 or positions.shape[0] < 3 or not np.isfinite(positions).all():
+        raise ValueError("positions_m must contain at least three finite XY positions in metres")
+    n_mics = positions.shape[0]
     for name, value in (("n_samples", n_samples), ("sample_rate", sample_rate)):
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
             raise ValueError(f"{name} must be a positive integer")
@@ -93,8 +88,6 @@ def simulate_plane_wave(
     fft_length = 1 << (required_length - 1).bit_length()
     frequencies = np.fft.rfftfreq(fft_length, 1.0 / sample_rate)
     band = (frequencies >= low) & (frequencies <= high)
-    # Exclude DC and the real-only Nyquist bin, which cannot receive an arbitrary
-    # complex fractional-delay phase while retaining a real signal.
     band[0] = band[-1] = False
     if not band.any():
         raise ValueError("band_hz contains no Fourier bins; increase n_samples or widen the band")
@@ -110,7 +103,7 @@ def simulate_plane_wave(
     if snr is None:
         return SyntheticRecording(clean, tuple(map(float, arrival_times)), None)
 
-    noise_spectrum = np.fft.rfft(rng.standard_normal((fft_length, 6)), axis=0) * band[:, None]
+    noise_spectrum = np.fft.rfft(rng.standard_normal((fft_length, n_mics)), axis=0) * band[:, None]
     noise = np.fft.irfft(noise_spectrum, n=fft_length, axis=0)[guard:guard + n_samples]
     signal_power = np.mean(clean.astype(np.float64) ** 2, axis=0)
     noise_power = np.mean(noise ** 2, axis=0)

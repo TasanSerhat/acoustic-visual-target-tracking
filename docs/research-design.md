@@ -1,148 +1,113 @@
-# Research Design
+# Research Design (Technical Design v1.4.3 & TÜBİTAK 2209-A)
 
-This document is the source of truth for the project's research questions,
-experimental strategies, calibration and evaluation separation, metrics, and
-research claims. Technical design v1.2 remains the source of truth for system
-and hardware architecture.
+This document defines the project's research questions, hypotheses, Mode A/B
+experimental methodology, data separation rules, metrics, statistical analysis,
+and claim boundaries, aligned with
+[Technical Design v1.4.3](akustik_gorsel_takip_teknik_tasarim_v1_4_3.docx)
+and the **TÜBİTAK 2209-A Research Proposal**.
 
-## Research Focus
+Both documents share the same RQ numbering: **RQ1 (main)** evaluates active
+acoustic-guided search (Mode B vs Mode A), and **RQ2 (supporting)** evaluates
+feature-level knowledge distillation for the visual drone detector.
 
-The research focus is whether calibrated, per-observation acoustic direction of
-arrival (DOA) uncertainty can usefully determine the visual search extent of a
-physical active camera.
+## Research Focus and Contribution Boundary
 
-The project does not claim that acoustic-to-camera cueing or audio-visual UAV
-tracking is novel. It also makes no first-ever claim. The intended contribution
-is the design and evaluation of an uncertainty-adaptive search policy against
-clearly defined fixed and vision-only alternatives.
+Multi-sensor audio-visual drone detection systems exist in prior art (see
+[literature review](literature.md)). Multi-sensor fusion alone is not claimed as
+novel, and no "first-ever" claim is made.
 
-The relationship to the closest reviewed work is summarized in
-[the literature review](literature.md).
+The contribution is quantitatively evaluating, on a single local laptop with a
+four-microphone planar array (Seeed ReSpeaker Mic Array v2.0) and one active
+pan-tilt webcam (A4Tech PK-925H + 2× ST3215), whether combining drone audio
+classification and validity-gated 6-pair GCC-PHAT horizontal azimuth estimation
+with active visual search reduces initial target acquisition time and camera pan
+motion compared with an otherwise identical vision-only baseline.
 
-## Research Questions
+**Explicitly out of scope:** Mode C / quality-to-uncertainty adaptive search
+sector sizing, multi-source audio separation, 3D range/elevation acoustic
+localization, thermal/night operation, automatic post-loss reacquisition, cloud
+backends, and military anti-drone range guarantees.
 
-1. How does acoustic-cued fixed-width search compare with vision-only systematic
-   search for visual target acquisition?
-2. Can acoustic diagnostics be calibrated into useful per-observation DOA
-   uncertainty estimates on data that were not used to fit the mapping?
-3. Does uncertainty-adaptive acoustic-cued search improve the acquisition
-   success, time, or camera-motion trade-off compared with a development-selected
-   fixed-width acoustic search?
+## Research Questions and Hypotheses
 
-Performance under different recording conditions may be reported as secondary
-analysis. These conditions must be measured or deliberately controlled rather
-than inferred.
+### Main Research Question — RQ1: Acoustic Guidance vs Vision-Only Search
 
-## Experimental Strategies
+Does acoustic-guided visual search (**Mode B: `AUDIO_GUIDED`**) reduce initial
+target acquisition time and total pan travel compared with systematic vision-only
+scanning (**Mode A: `VISION_ONLY`**), and does the acquisition success rate within
+the shared 15 s timeout change?
 
-All three strategies use the same eligible physical search region, visual
-detector, target-acquisition rule, pan-tilt limits, and trial timeout unless a
-documented experimental reason requires otherwise.
+- **H1a:** In paired trials, the acquisition-time difference `(Mode B − Mode A)` is negative.
+- **H1b:** In paired trials, the pan-travel difference `(Mode B − Mode A)` is negative.
+- **H0:** No difference between Mode B and Mode A. Null or negative results are
+  valid scientific outcomes and will be reported honestly.
 
-Each attempted acquisition is a trial. Strategies should be compared under
-matched or blocked target and recording conditions, with execution order
-randomized or counterbalanced where practical. Exclusion rules must be fixed
-before held-out evaluation, and excluded-trial counts and reasons must be
-reported.
+### Supporting Research Question — RQ2: Feature-Level Knowledge Distillation
 
-### A — Vision-only systematic search
+On the same session-split drone detection dataset and identical training settings,
+does feature-level knowledge distillation from a **YOLO11m teacher** to a
+**YOLO11n student** improve held-out test detection accuracy (**`mAP50-95`**
+primary; `mAP50`, `precision`, `recall` supporting) compared with a standard
+fine-tuned **YOLO11n baseline**?
 
-The camera follows a predefined systematic search pattern without an acoustic
-direction cue.
+- **H2:** Across 3 random seeds (mean ± std), the distilled YOLO11n student
+  achieves higher held-out `mAP50-95` than the standard fine-tuned YOLO11n baseline.
+- Deployment metrics (**latency ms, FPS, model size MB**) are measured separately
+  from detection accuracy. If distillation shows no gain, that result is reported
+  honestly and does not invalidate the multimodal A/B study.
 
-### B — Acoustic-cued fixed-width search
+## Experimental Modes (Mode A vs Mode B Only)
 
-The acoustic DOA sets the search-sector center. One global half-width is used
-for every observation. Candidate widths and the selection criterion must be
-declared before selecting the width on development data. The selected width is
-then frozen before the held-out UAV evaluation.
+| Mode | Strategy Name | Behavior | Controlled Shared Variables |
+| --- | --- | --- | --- |
+| **Mode A** | `VISION_ONLY` | Acoustic guidance disabled; scans the full test sector using FOV-overlapping stops (`step <= 0.7 * HFOV`). | Same camera, model weights, full-frame `imgsz=960`, confidence, exposure, measured HFOV/VFOV, dwell time, P control gains/limits, `<=1.5°` step cap, start pose, test sector (> HFOV), recording load, and **15 s shared timeout**. |
+| **Mode B** | `AUDIO_GUIDED` | Waits for consecutive fresh overlapping audio windows (`drone_prob >= 0.70`, valid 4-mic DOA within sector). Slews toward cue center while running live visual detection; searches fixed `h=15°` local sector; falls back to remaining unobserved full sector if needed (logged separately). | Identical shared settings and 15 s timer (including audio wait, slew, settle, local search, and fallback). |
 
-The earlier ±15° setting is an engineering simulation value, not the final
-research baseline.
+## Paired A/B Experimental Protocol
 
-### C — Acoustic-cued uncertainty-adaptive search
+- **Controlled proxy setup (primary statistical test):** A speaker plays recorded
+  drone audio while a stationary visible drone target (unpowered real drone
+  airframe on a stand if available, or verifiable proxy target) sits at the same
+  azimuth, outside the initial camera FOV. Conducted outdoors or in a large hall
+  to minimize small-room reverberation.
+- **No data leakage:** Scenes, days, and frames from the final A/B evaluation
+  sessions NEVER enter the detector's train or validation sets. Standalone
+  detector visibility on the proxy target is measured and reported in a pilot first.
+- **Sample size and randomization:** At least **15 matched A/B pairs** (5 target
+  azimuths × 3 repeats), with randomized/counterbalanced Mode A/B execution order
+  and identical azimuth, speaker audio/level, start pose, and lighting within each
+  pair. If early variance is high, pair count is increased as schedule permits.
+- **Real drone flight (optional second-stage validation):** A small exploratory
+  flight check is run ONLY if institutional permission, qualified operator, safe
+  site, and current SHGM SHT-İHA compliance are verified. Proxy results are NEVER
+  presented as end-to-end flying-drone performance proof.
 
-The acoustic DOA sets the search-sector center. The sector half-width is chosen
-per observation from a frozen, empirically calibrated DOA uncertainty mapping.
-Any additional margin, bounds, fallback, or invalid-cue rule is part of the
-policy and must also be selected on development data and frozen before final
-evaluation.
+## Data Separation and Freezing
 
-The earlier `uncertainty + 3°` expression is an initial engineering idea. It is
-not a validated or frozen research formula.
+- Audio and visual model splits (`train / val / eval` or `train / val / test`)
+  are partitioned strictly by **recording session / video ID** using
+  `scripts/prepare_dataset.py` (enforcing zero session overlap).
+- Data augmentation is applied ONLY to training splits.
+- Before final A/B evaluation, freeze configuration, model checkpoints,
+  `configs/calibration.yaml`, dwell time, and thresholds (`src/experiments/protocol.py`).
 
-## Calibration and Evaluation Separation
+## Metrics and Statistical Analysis (`scripts/analyze_ab.py`)
 
-Development and calibration data may be used to:
-
-- fit and validate the acoustic quality-to-uncertainty mapping;
-- select the one global width for strategy B;
-- select margins, bounds, validity thresholds, and fallback behavior;
-- debug the implementation and finalize the analysis procedure.
-
-An estimate of calibration quality from the development pool must use
-observations that did not fit the evaluated mapping, through a held-out
-calibration subset or a predeclared resampling procedure. This internal check
-does not replace the untouched final evaluation set.
-
-Held-out final UAV evaluation data must not be used for any of those decisions.
-Before final evaluation, record and freeze at least:
-
-- the uncertainty mapping and its inputs;
-- the fixed width for strategy B;
-- the complete A, B, and C search policies;
-- cue-validity and target-acquisition rules;
-- timeouts, limits, model versions, and relevant configuration;
-- the planned trial-level metrics and statistical comparisons.
-
-M4 may implement the interfaces, data collection, and calibration workflow. It
-must not invent a real quality-to-uncertainty mapping. Supplied or simulated
-uncertainty values may be used for software validation only when they are
-clearly labelled as assumptions and are not reported as calibration results.
-
-## Quantities and Metrics
-
-### Acoustic quantities
-
-- **Raw DOA error:** the circular angular difference between estimated and
-  ground-truth source direction.
-- **Predicted uncertainty:** the frozen mapping's per-observation error bound or
-  interval, with its intended coverage level stated.
-- **Calibration coverage:** the fraction of observations whose raw DOA error is
-  contained by the predicted uncertainty interval.
-- **Calibration sharpness:** the distribution of predicted interval widths;
-  coverage should not be achieved merely by making every interval very wide.
-- **Sector miss:** whether the ground-truth direction falls outside the initial
-  physical camera search sector.
-
-Raw DOA error and sector miss are distinct. A DOA estimate can have non-zero
-error while its search sector still contains the target, and sector width can
-change the miss result without changing the DOA error.
-
-### Active-search outcomes
-
-- target-acquisition success and failure counts;
-- acquisition time;
-- timeout count;
-- cumulative pan-tilt motion or another recorded camera-effort measure;
-- initial search-sector width and sector-miss rate;
-- fallback or invalid-cue outcome, where applicable.
-
-All attempted trials remain visible in the analysis. Failed and timed-out trials
-must not disappear from averages. Success-only timing summaries must be labelled
-as conditional, and success/failure rates must be reported alongside them. Any
-timeout scoring or censored-time treatment must be specified before examining
-the held-out evaluation results.
-
-## Interpretation and Claims
-
-Strategy C should be judged against the frozen strategy B, not against an
-arbitrary fixed width chosen after evaluation. A negative or null C-versus-B
-result is scientifically valid and must be reported. It may show that the
-calibration, the adaptive policy, or observation conditions do not provide a
-useful advantage.
-
-Claims must be limited to the tested hardware, data, conditions, and metrics.
-Synthetic and simulated validation establishes software behavior only. It is
-not evidence of real UMA-8 accuracy, real servo behavior, or UAV acquisition
-performance.
+- **Primary RQ1 metric:** Paired `acquisition_time` difference `(Mode B − Mode A)`.
+  Timeouts and failures are NEVER dropped; timed-out trials are censored at the
+  shared 15 s timeout and explicitly flagged. Conditional success-only medians are
+  reported separately.
+- **Secondary RQ1 metrics:** Paired `pan_travel_deg` (from encoder feedback), 15 s
+  acquisition hit rate, Mode B `cue_hit` rate (target found during cue-centered
+  slew/search before fallback), timeout count, fallback count, and post-acquisition
+  `target_track_coverage`.
+- **Statistical tests:**
+  - Median paired difference + 95% percentile bootstrap CI + **Wilcoxon signed-rank test** ($\alpha = 0.05$) for acquisition time and pan travel.
+  - **Exact McNemar test** for paired 15 s acquisition success rates.
+- **Diagnostic acoustic metrics (reported separately):** Known-azimuth DOA valid
+  rate (design target $\ge 80\%$) and median absolute angular error (design target
+  $\le 15^\circ$), audio classifier session-split F1 (design target $\ge 0.80$),
+  false positives, and false negatives. Note: design targets are engineering
+  planning goals, not official pass/fail thresholds.
+- **Tracking target:** Continuous single-target angle-space tracking $\ge 20$ s
+  in controlled tracking validation.

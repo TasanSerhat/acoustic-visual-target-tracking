@@ -1,5 +1,7 @@
 # Experiment Notes
 
+> **Historical note:** Entries dated 2026-09-16 and 2026-09-17 below were recorded under the earlier v1.2 architecture (6-mic UMA-8 synthetic hexagon, BoT-SORT, and A/B/C simulation) prior to migrating the codebase to **Technical Design v1.4.3** (ReSpeaker v2.0 4-mic + Log-Mel CNN, A4Tech PK-925H full-frame angle-space tracking, Waveshare ST3215 + Bus Servo Adapter (A), and Mode A/B only).
+
 For each experiment, record the date, purpose, setup and conditions, procedure, measured results, and limitations. Keep planned values separate from actual measurements.
 
 ## 2026-09-17 — Pre-hardware hardening validation
@@ -195,7 +197,7 @@ reverberant-room performance, target-absent false-cue rate, hardware synchroniza
 or the design's future ambient-energy trigger. Quality remains diagnostic and
 `uncertainty_deg` remains null. Real channel mapping/geometry, 0°/±30° sign, ambient
 recordings, channel response and timing must be verified on arrival; the detailed
-[hardware follow-up list](audio.md#validation-and-real-hardware-follow-up) records
+[audio guide](audio.md) and [hardware calibration checklist](hardware/calibration.md) record
 these requirements. No empirical uncertainty mapping or A/B/C evaluation was run.
 
 ## M3 — Active cue-to-camera control simulation
@@ -323,7 +325,7 @@ blank-frame optical-flow warnings; no GPU behavior was validated in that run.
 Physical follow-up must establish firmware angle/feedback fields, measured
 positions, safe loaded limits, real stop/watchdog behavior and motion timing,
 camera FOV/timestamps and array-to-camera alignment. The
-[adapter contract and follow-up details](control.md#replacing-the-simulated-adapter)
+[control architecture](control.md) and [ST3215 protocol notes](hardware/servo-protocol.md)
 separate these unknowns from the verified software behavior. Real serial control,
 UMA-8 capture, empirical uncertainty and final A/B/C evaluation remain unimplemented.
 

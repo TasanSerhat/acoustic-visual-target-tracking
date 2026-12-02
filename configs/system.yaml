@@ -1,0 +1,92 @@
+# Main local application configuration (Technical Design v1.4.3).
+# Run: python -m src.main --config configs/system.yaml
+# Edit audio_device_id, camera.device, servo.port and configs/calibration.yaml
+# on the reference Ubuntu 24.04 laptop before physical bring-up.
+
+active_profile: person.yaml         # Switch to drone.yaml once drone models are trained
+calibration_file: calibration.yaml  # Measured mic XY, camera FOV, signs, offsets, servo zeros
+search_strategy: VISION_ONLY        # VISION_ONLY (Mode A) | AUDIO_GUIDED (Mode B)
+
+audio:
+  # Must be explicitly set to the ReSpeaker Mic Array v2.0 sounddevice index/name
+  # after verifying with `python scripts/check_devices.py`. Never use default/webcam mic.
+  audio_device_id: null
+  total_channels: 6                 # ReSpeaker 6-ch raw firmware (ch0 ASR, ch1-4 raw, ch5 playback)
+  sample_rate: 16000
+  window_size: 1024                 # 64 ms initial GCC-PHAT window
+  hop_size: 512                     # 32 ms hop
+  sound_speed: 343.0
+  band_hz: [300.0, 2500.0]          # Verify upper bound < c / (2 * d_max) after measuring capsules
+  interpolation: 16
+  min_valid_pairs: 4                # Of 6 pairs across 4 raw microphones
+  residual_threshold_samples: 0.5   # Initial RMS residual gate in samples
+  max_geometry_condition: 100.0
+  classifier_model: ../models/audio_cnn.pt
+  classifier_window_seconds: 0.5    # 8000 samples @ 16 kHz single raw channel Log-Mel CNN
+  drone_prob_threshold: 0.70
+  prob_smoothing_windows: 3
+
+camera:
+  # Prefer stable Linux path `/dev/v4l/by-id/...` for A4Tech PK-925H USB 2.0 UVC webcam.
+  device: 0
+  width: 1920
+  height: 1080
+  fps: 30.0
+  fourcc: MJPG
+  # Leave null until V4L2 manual exposure/gain controls are verified with v4l2-ctl --list-ctrls.
+  auto_exposure: null
+  exposure: null
+  gain: null
+
+servo:
+  # Direct Laptop -> CH343 USB-serial -> Waveshare Bus Servo Adapter (A) -> 2x ST3215.
+  # No ESP32/STM32 intermediate controller.
+  port: /dev/serial/by-id/usb-1a86_USB_Single_Serial-if00
+  baudrate: 1000000
+  pan_id: 1
+  tilt_id: 2
+  acceleration: 20
+  telemetry_hz: 2.0
+
+control:
+  # Low-speed laboratory starting defaults; retune after loaded ST3215 acceptance test.
+  pan_limits: [-80.0, 80.0]
+  tilt_limits: [-20.0, 35.0]
+  control_hz: 20.0
+  max_step_deg: 1.5                 # Both SLEW and TRACK capped at <= 1.5 deg per 20 Hz tick
+  slew_speed: 30.0
+  pan_gain: 20.0
+  tilt_gain: 15.0
+  pan_track_speed: 10.0
+  tilt_track_speed: 8.0
+  min_command_speed_deg_s: 2.0
+  max_command_speed_deg_s: 45.0
+  deadband: 0.08
+  max_tick_gap: 0.3
+  max_axis_current_mA: 2000.0
+  min_voltage_V: 10.5
+  max_voltage_V: 13.5
+  max_temp_C: 60.0
+
+integration:
+  initial_tilt_deg: 0.0
+  search_limits: [-60.0, 60.0]
+  cue_half_width_deg: 15.0          # Fixed Mode B local half-sector h (never quality-adaptive)
+  drone_prob_threshold: 0.70
+  cue_confirm_count: 3
+  cue_consistency_deg: 15.0
+  cue_max_age: 0.5
+  frame_stale_timeout_s: 1.0        # Pilot-tuned from measured capture + inference latency
+  feedback_max_age: 0.3
+  listen_timeout: 1.5
+  settle_tolerance_deg: 3.0
+  settle_seconds: 0.2
+  motion_timeout_slack: 1.0
+  dwell_seconds: 1.0                # Pilot-tuned from frame age + settle time; identical for A/B
+  acquisition_timeout: 15.0         # Shared Mode A / Mode B timeout budget
+  loss_timeout: 1.0
+
+recording:
+  runs_dir: runs
+  record_audio: true                # Save 6-channel raw 16 kHz audio.wav when REC is active
+  record_video: false               # Enable selectively for pilot/evaluation MJPEG recording

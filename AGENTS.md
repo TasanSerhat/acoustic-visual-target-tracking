@@ -1,20 +1,19 @@
 # Project Instructions
 
-This repository contains a Computer Engineering capstone project.
+This repository contains a Computer Engineering capstone and TÜBİTAK 2209-A research project.
 
 ## Project
 
-Acoustic Direction Estimation Assisted Visual Target Detection and Tracking System.
+**Acoustic Direction Estimation and Visual Perception Based Drone Detection and Tracking System**
+(*Akustik Yön Kestirimi ve Görsel Algılama Tabanlı Drone Tespit ve Takip Sistemi*)
 
-The current approved technical design is:
+The current approved technical design is **Technical Design v1.4.3** (5 November 2026) together with the **TÜBİTAK 2209-A Research Proposal**.
 
-[Technical design v1.2](docs/akustik_gorsel_takip_teknik_tasarim_v1_2.docx)
-
-Follow the approved architecture in that document and use it as the source of truth for architecture-level decisions.
+Follow Technical Design v1.4.3 as the source of truth for system and hardware architecture, and [docs/research-design.md](docs/research-design.md) for research questions, Mode A/B experimental methodology, and claim boundaries.
 
 ## Development Approach
 
-Keep the project simple and appropriate for a university capstone.
+Keep the project simple and appropriate for a two-student university capstone.
 
 Do not introduce unnecessary enterprise architecture, abstractions, infrastructure, or processes.
 
@@ -24,12 +23,12 @@ In particular, do not add:
 - Kubernetes
 - microservices
 - cloud services
-- backend services
+- backend services or web dashboards
 - databases
 - message brokers
 - complex CI/CD or deployment infrastructure
 - complex design patterns
-- additional hardware platforms
+- additional hardware platforms (no Raspberry Pi, Jetson, ESP32/STM32, custom PCB, or battery)
 
 unless explicitly requested.
 
@@ -39,52 +38,49 @@ Do not redesign the approved system architecture without discussing it first.
 
 Do not invent hardware measurements, experiment results, or performance values.
 
-## Approved Architecture
+## Approved Architecture (v1.4.3)
 
 - Python 3.12
-- x86 laptop as main compute platform
-- Ubuntu 24.04 as the reference physical integration environment
-- miniDSP UMA-8 v2 for acoustic input
-- GCC-PHAT based acoustic direction estimation
-- Arducam B0495 / AR0234 USB 3 global shutter camera
-- Waveshare 2-Axis Pan-Tilt module with ESP32 and ST3215 servos
-- OpenCV + Ultralytics for visual processing
-- Local single-machine application
+- Existing Ryzen 5 8645HS + RTX 4060 laptop as main runtime compute platform
+- Native Ubuntu 24.04 LTS as the reference physical integration environment
+- University lab RTX 5070 machine strictly for offline model training (not required for live demo)
+- Seeed ReSpeaker Mic Array v2.0 (6-channel 16 kHz raw firmware; raw channels 1–4 only)
+- Single-channel 0.5 s Log-Mel PyTorch 2D CNN drone audio classifier + 4-mic (6-pair) GCC-PHAT 2D LS horizontal azimuth estimator
+- A4Tech PK-925H USB 2.0 UVC webcam (1920x1080/30 fps MJPEG, full-frame `imgsz=960` default, no global shutter assumption)
+- 2 × separate Waveshare ST3215 12 V serial bus servos + Waveshare Bus Servo Adapter (A) (CH343 USB-serial direct from laptop; no ESP32 or custom firmware)
+- External regulated 12 V 5 A DC supply + accessible physical cutoff switch + inline fuse for servos
+- OpenCV + Ultralytics YOLO11 (`yolo11n.pt` person early validation; fine-tuned/distilled `YOLO11m -> YOLO11n` single-class drone student final detector)
+- Angle-space single-target tracker using frame-time pan/tilt encoder angles + measured HFOV/VFOV (no BoT-SORT, no `lap`)
+- Two operating modes only: **Mode A (`VISION_ONLY`)** and **Mode B (`AUDIO_GUIDED`)** (no Mode C, no quality-to-uncertainty adaptive sector sizing)
+- Local single-machine OpenCV HighGUI window + local CSV/JSONL/WAV/video logging
 - No backend or cloud
 
 ## Main Software Areas
 
-The project will gradually contain:
-
-- audio
-- vision
-- control
-- integration
-- ui
-- logging
-
-Create folders and modules only when they are actually needed.
+- `src/audio` — ReSpeaker capture interface, 4-mic GCC-PHAT DOA, Log-Mel 2D CNN drone classifier, synthetic validation
+- `src/vision` — A4Tech UVC latest-frame capture, full-frame YOLO11 detector, angle-space single-target tracker, file replay
+- `src/control` — Waveshare ST3215 / Bus Servo Adapter (A) host interface, servo telemetry & safety checks, encoder history, bearing P controller (<=1.5 deg steps)
+- `src/integration` — Mode A / Mode B state machine (live detection during slew, motion-suppressed DOA, fixed h=15 deg cue search + full-sector fallback)
+- `src/logging_io` — Bounded-queue session recorder (`metadata.json`, `telemetry.csv`, `events.jsonl`, `video_frames.csv`, optional `audio.wav` / `video.avi`)
+- `src/experiments` — Shared Mode A/B protocol freezing, trial runner, v1.4.3 `trials.csv` recording, log consistency inspector
+- `src/ui` — Single-window OpenCV HighGUI live view and offline replay
+- `src/main.py` — Unified local application entrypoint
 
 ## Working Rule
 
 Implement the smallest clear solution required for the current task.
 
-Before changing the approved system or hardware architecture, check the technical
-design document and discuss the proposed change with the user.
+Before changing the approved system or hardware architecture, check Technical Design v1.4.3 and discuss the proposed change with the user.
 
 ## Agent Autonomy
 
 Within the current milestone, act as the primary software engineer.
 
-Inspect the existing implementation and make reasonable implementation-level
-decisions autonomously. You may create or refactor modules, tests, configuration,
-interfaces, and small supporting utilities when they improve the milestone.
+Inspect the existing implementation and make reasonable implementation-level decisions autonomously. You may create or refactor modules, tests, configuration, interfaces, and small supporting utilities when they improve the milestone.
 
-Do not ask for approval for routine decisions such as file organization,
-function/class structure, internal APIs, test structure, or small refactors.
+Do not ask for approval for routine decisions such as file organization, function/class structure, internal APIs, test structure, or small refactors.
 
-Validate your implementation, investigate failures, and fix problems before
-reporting completion.
+Validate your implementation, investigate failures, and fix problems before reporting completion.
 
 Discuss before making changes that:
 
@@ -93,22 +89,15 @@ Discuss before making changes that:
 - change the research questions or experiment methodology
 - require physical measurements or calibration results that are not available
 
-If a decision would rely on an invented measurement, discuss what needs to be
-measured instead. Never present assumptions as physical measurements or results.
-
-Prefer completing a coherent engineering milestone over making isolated
-micro-edits.
+If a decision would rely on an invented measurement, discuss what needs to be measured instead. Never present assumptions as physical measurements or results.
 
 ## Git and CI
 
-Do not perform Git commits, pushes, merges, rebases, or other history-changing
-operations unless explicitly requested by the user.
+Do not perform Git commits, pushes, merges, rebases, or other history-changing operations unless explicitly requested by the user.
 
-Keep main in a working state.
+Keep `main` in a working state.
 
-A single lightweight CI workflow for hardware-independent automated checks is
-allowed. Use Ubuntu, Python 3.12, CPU-only PyTorch, and only the dependencies
-needed by those checks.
+A single lightweight CI workflow for hardware-independent automated checks is allowed. Use Ubuntu 24.04, Python 3.12, CPU-only PyTorch, and only the dependencies needed by those checks.
 
 CI must not depend on:
 
@@ -118,23 +107,10 @@ CI must not depend on:
 - external services
 - prepared model/media fixtures or generated experiment outputs
 
-Keep real-inference and hardware checks explicitly opt-in; normal CI must skip
-them. Self-contained tests may create small temporary fixtures during execution.
-
-Do not add matrices, deployment steps, coverage services, or complex CI/CD
-infrastructure unless explicitly requested.
+Keep real-inference and hardware checks explicitly opt-in; normal CI must skip them. Self-contained tests may create small temporary fixtures during execution.
 
 ## Research Design Authority
 
-For system and hardware architecture, follow:
-`docs/akustik_gorsel_takip_teknik_tasarim_v1_2.docx`
+For system and hardware architecture, follow [Technical Design v1.4.3](docs/akustik_gorsel_takip_teknik_tasarim_v1_4_3.docx) (summarized across [docs/handbook.md](docs/handbook.md) and [docs/hardware/wiring-and-power.md](docs/hardware/wiring-and-power.md)).
 
-For research questions, experimental strategies, calibration/evaluation
-separation, metrics and research claims, follow:
-`docs/research-design.md`
-
-When an older research-specific detail in technical design v1.2 conflicts with
-`docs/research-design.md`, the research-design document takes precedence.
-
-The research-design document does not override system or hardware architecture
-decisions in technical design v1.2.
+For research questions, experimental strategies, data separation, metrics, and claim boundaries, follow [docs/research-design.md](docs/research-design.md) and the TÜBİTAK 2209-A proposal.
