@@ -33,7 +33,7 @@ from scripts.train_vision import (
     apply_cli_overrides as apply_vision_cli_overrides,
     build_train_kwargs,
 )
-from src.audio.classifier import AudioClassifier
+from src.audio.classifier import AudioClassifier, LogMelExtractor
 from src.experiments.protocol import Phase, load_simulation_protocol
 from src.experiments.recording import ExperimentRun
 from src.experiments.simulate import PAIRED_SCENARIOS, run_trial
@@ -100,7 +100,7 @@ class DatasetAndTrainingTests(unittest.TestCase):
             "manifest": str(manifest),
             "output_dir": str(self.root / "runs/audio_train"),
             "model_output": str(model_out),
-            "audio": {"sample_rate": 16000, "window_seconds": 0.5, "hop_seconds": 0.5, "n_mels": 32},
+            "audio": {"sample_rate": 16000, "window_seconds": 0.5, "hop_seconds": 0.5, "n_mels": 32, "normalize": True},
             "augmentation": {"enable_train_only": True, "noise_prob": 0.2},
             "training": {"seed": 7, "epochs": 2, "batch_size": 2, "learning_rate": 1e-3, "threshold": 0.5, "device": "cpu"},
         }
@@ -108,12 +108,22 @@ class DatasetAndTrainingTests(unittest.TestCase):
         self.assertTrue(model_out.is_file())
         self.assertIsNotNone(report["best_val"])
         self.assertIsNotNone(report["held_out_eval"])
+        self.assertIn("synthetic_test", report["val_by_source"])
+        self.assertIn("drone", report["val_by_label"])
         self.assertEqual([m["threshold"] for m in report["val_threshold_sweep"]], [0.5, 0.6, 0.7, 0.8, 0.85])
 
-        # Verify saved checkpoint loads cleanly into runtime AudioClassifier!
+        # Verify saved checkpoint restores normalize=True and loads cleanly into runtime AudioClassifier!
         clf = AudioClassifier(model_out, sample_rate=16000, window_seconds=0.5, device="cpu")
+        self.assertTrue(clf.extractor.normalize)
         pred = clf.predict_window(np.zeros(8000, dtype=np.float32), t_start=0.0, t_end=0.5)
         self.assertTrue(0.0 <= pred.drone_prob <= 1.0)
+
+        # Verify per-window Log-Mel standardization is gain-invariant across microphone levels.
+        import torch
+        ext = LogMelExtractor(sample_rate=16000, n_mels=32, normalize=True)
+        wave_a = torch.from_numpy((0.05 * np.sin(2 * np.pi * 440 * t)).astype(np.float32))
+        wave_b = wave_a * 20.0
+        self.assertTrue(torch.allclose(ext(wave_a), ext(wave_b), atol=1e-3))
 
     def test_load_mono_wav_auto_resamples_48khz_and_44100hz_to_16khz(self):
         wav48 = self.root / "tone_48k.wav"

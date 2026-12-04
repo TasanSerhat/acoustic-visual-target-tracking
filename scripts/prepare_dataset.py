@@ -392,23 +392,39 @@ def prepare_audio_manifest(
     if has_splits:
         out_rows = [dict(r) for r in raw_rows]
     else:
-        by_class_sessions: dict[str, list[str]] = defaultdict(list)
-        for row in raw_rows:
-            bucket = "drone" if row["label"] == "drone" else "non_drone"
-            by_class_sessions[bucket].append(row["session_id"])
-        all_sessions = sorted({r["session_id"] for r in raw_rows})
-        if all(len(set(s)) >= 3 for s in by_class_sessions.values()) and not (
-            set(by_class_sessions.get("drone", ())) & set(by_class_sessions.get("non_drone", ()))
-        ):
-            session_map: dict[str, str] = {}
-            for offset, (_, sess_list) in enumerate(sorted(by_class_sessions.items())):
-                session_map.update(
-                    assign_session_splits(sess_list, train_ratio=train_ratio, val_ratio=val_ratio,
+        def try_stratified(key_fn) -> dict[str, str] | None:
+            grouped: dict[tuple, set[str]] = defaultdict(set)
+            for row in raw_rows:
+                grouped[key_fn(row)].add(row["session_id"])
+            # Require disjoint session_ids across strata and >= 3 sessions per stratum.
+            all_sets = list(grouped.values())
+            if not all(len(s) >= 3 for s in all_sets):
+                return None
+            seen_s: set[str] = set()
+            for s in all_sets:
+                if seen_s & s:
+                    return None
+                seen_s |= s
+            mapping: dict[str, str] = {}
+            for offset, (_, sess_set) in enumerate(sorted(grouped.items())):
+                mapping.update(
+                    assign_session_splits(sorted(sess_set), train_ratio=train_ratio, val_ratio=val_ratio,
                                           eval_split_name="eval", seed=seed + offset)
                 )
-        else:
-            session_map = assign_session_splits(all_sessions, train_ratio=train_ratio, val_ratio=val_ratio,
-                                                eval_split_name="eval", seed=seed)
+            return mapping
+
+        session_map = (
+            try_stratified(lambda r: (str(r.get("source", "")), str(r["label"])))
+            or try_stratified(lambda r: (str(r.get("source", "")), "drone" if r["label"] == "drone" else "non_drone"))
+            or try_stratified(lambda r: ("drone" if r["label"] == "drone" else "non_drone",))
+            or assign_session_splits(
+                sorted({r["session_id"] for r in raw_rows}),
+                train_ratio=train_ratio,
+                val_ratio=val_ratio,
+                eval_split_name="eval",
+                seed=seed,
+            )
+        )
         out_rows = [{**row, "split": session_map[row["session_id"]]} for row in raw_rows]
 
     summary = verify_no_session_leakage(out_rows)
