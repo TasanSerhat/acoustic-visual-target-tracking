@@ -57,6 +57,7 @@ class LogMelExtractor(nn.Module):
         f_min: float = 50.0,
         f_max: float = 7500.0,
         use_torchaudio: bool = True,
+        normalize: bool = False,
     ) -> None:
         super().__init__()
         self.sample_rate = sample_rate
@@ -65,6 +66,7 @@ class LogMelExtractor(nn.Module):
         self.n_mels = n_mels
         self.f_min = f_min
         self.f_max = f_max
+        self.normalize = bool(normalize)
         self._mel_transform = None
         if use_torchaudio and torchaudio is not None:
             self._mel_transform = torchaudio.transforms.MelSpectrogram(
@@ -85,6 +87,9 @@ class LogMelExtractor(nn.Module):
         if waveform.ndim == 1:
             waveform = waveform.unsqueeze(0)
         waveform = waveform - waveform.mean(dim=-1, keepdim=True)
+        if self.normalize:
+            rms = waveform.pow(2).mean(dim=-1, keepdim=True).sqrt()
+            waveform = torch.where(rms > 1e-5, waveform / rms.clamp_min(1e-5), waveform)
         if self._mel_transform is not None:
             mel = self._mel_transform(waveform)
         else:
@@ -98,14 +103,23 @@ class LogMelExtractor(nn.Module):
             power = stft.abs().pow(2.0)  # (batch, freq, frames)
             mel = torch.matmul(power.transpose(1, 2), self.mel_fb).transpose(1, 2)
         log_mel = torch.log(mel.clamp_min(1e-6))
+        if self.normalize:
+            mean = log_mel.mean(dim=(-2, -1), keepdim=True)
+            std = log_mel.std(dim=(-2, -1), keepdim=True, unbiased=False)
+            log_mel = (log_mel - mean) / std.clamp_min(1e-4)
         return log_mel.unsqueeze(1)
 
 
 class DroneAudioCNN(nn.Module):
-    """Compact 2D CNN binary classifier (drone vs ambient/background sound)."""
+    """Compact 2D CNN binary classifier (drone vs ambient/background sound).
 
-    def __init__(self, in_channels: int = 1, dropout: float = 0.2) -> None:
+    Pools across time to 1 while preserving `freq_bins` coarse frequency bands
+    so low-frequency rumbles (engines/trains) stay separable from drone harmonics.
+    """
+
+    def __init__(self, in_channels: int = 1, dropout: float = 0.25, freq_bins: int = 4) -> None:
         super().__init__()
+        self.freq_bins = int(freq_bins)
         self.features = nn.Sequential(
             nn.Conv2d(in_channels, 16, kernel_size=3, padding=1),
             nn.BatchNorm2d(16),
@@ -118,12 +132,12 @@ class DroneAudioCNN(nn.Module):
             nn.Conv2d(32, 64, kernel_size=3, padding=1),
             nn.BatchNorm2d(64),
             nn.ReLU(inplace=True),
-            nn.AdaptiveAvgPool2d((1, 1)),
+            nn.AdaptiveAvgPool2d((self.freq_bins, 1)),
         )
         self.classifier = nn.Sequential(
             nn.Flatten(),
             nn.Dropout(dropout),
-            nn.Linear(64, 1),
+            nn.Linear(64 * self.freq_bins, 1),
         )
 
     def forward(self, log_mel: torch.Tensor) -> torch.Tensor:
@@ -187,8 +201,12 @@ class AudioClassifier:
                 n_mels=int(cfg.get("n_mels", 64)),
                 f_min=float(cfg.get("f_min", 50.0)),
                 f_max=float(cfg.get("f_max", 7500.0)),
+                normalize=bool(cfg.get("normalize", False)),
             ).to(self.device)
-            self.model = DroneAudioCNN().to(self.device)
+            model_cfg = checkpoint.get("model_config", {})
+            self.model = DroneAudioCNN(
+                freq_bins=int(model_cfg.get("freq_bins", 1)),
+            ).to(self.device)
             self.model.load_state_dict(checkpoint["model_state_dict"])
             self.metadata = checkpoint.get("metadata", {})
         self.model.eval()

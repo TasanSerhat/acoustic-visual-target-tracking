@@ -87,6 +87,7 @@ class AudioWindowDataset(Dataset):
         self.augment = augment
         self.aug_cfg = aug_cfg or {}
         self.rng = np.random.default_rng(seed)
+        self._bg_pool = [w for w, y in windows if y < 0.5] if augment else []
 
     def __len__(self) -> int:
         return len(self.windows)
@@ -98,6 +99,15 @@ class AudioWindowDataset(Dataset):
             max_shift = int(len(x) * float(self.aug_cfg.get("time_shift_max_frac", 0.15)))
             if max_shift > 0:
                 x = np.roll(x, int(self.rng.integers(-max_shift, max_shift + 1)))
+            if label >= 0.5 and self._bg_pool and self.rng.random() < float(self.aug_cfg.get("bg_mix_prob", 0.0)):
+                bg = self._bg_pool[int(self.rng.integers(0, len(self._bg_pool)))]
+                bg_pow = float(np.mean(bg ** 2))
+                sig_pow = float(np.mean(x ** 2))
+                if bg_pow > 1e-10 and sig_pow > 1e-10:
+                    snr_low, snr_high = self.aug_cfg.get("bg_mix_snr_db", [0.0, 20.0])
+                    snr_db = float(self.rng.uniform(snr_low, snr_high))
+                    scale = np.sqrt(sig_pow / bg_pow) * (10.0 ** (-snr_db / 20.0))
+                    x = (x + bg * scale).astype(np.float32)
             gain_low, gain_high = self.aug_cfg.get("gain_db_range", [-6.0, 6.0])
             gain_db = float(self.rng.uniform(gain_low, gain_high))
             x = x * float(10.0 ** (gain_db / 20.0))
@@ -153,6 +163,20 @@ def apply_cli_overrides(cfg: dict, args: argparse.Namespace) -> dict:
     return out
 
 
+def group_metrics(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    groups: list[str],
+    threshold: float,
+) -> dict[str, dict]:
+    """Break down binary metrics by dataset source or fine-grained label category."""
+    result: dict[str, dict] = {}
+    for name in sorted(set(groups)):
+        idx = np.array([i for i, g in enumerate(groups) if g == name], dtype=int)
+        result[name] = binary_metrics(y_true[idx], y_prob[idx], threshold)
+    return result
+
+
 def train_from_config(cfg: dict, *, base_dir: Path = ROOT, verbose: bool = False) -> dict:
     manifest_path = Path(cfg["manifest"])
     if not manifest_path.is_absolute():
@@ -176,7 +200,10 @@ def train_from_config(cfg: dict, *, base_dir: Path = ROOT, verbose: bool = False
     else:
         device = torch.device(req_dev)
 
+    if verbose:
+        print(f"Loading {len(rows)} audio files from {manifest_path} (target sr={sr} Hz)...")
     splits: dict[str, list[tuple[np.ndarray, float]]] = {"train": [], "val": [], "eval": []}
+    split_meta: dict[str, list[tuple[str, str]]] = {"train": [], "val": [], "eval": []}
     for row in rows:
         split = row["split"]
         if split not in splits:
@@ -187,8 +214,11 @@ def train_from_config(cfg: dict, *, base_dir: Path = ROOT, verbose: bool = False
         ch = int(row.get("channel", 0) or 0)
         sig = load_mono_wav(wav_path, sr, channel=ch)
         y = 1.0 if row["label"] == "drone" else 0.0
+        source = str(row.get("source", "unknown")).strip() or "unknown"
+        label_name = str(row["label"]).strip()
         for w in slice_windows(sig, win_samples, hop_samples):
             splits[split].append((w, y))
+            split_meta[split].append((source, label_name))
 
     if not splits["train"] or not splits["val"]:
         raise ValueError("Both train and val splits must contain at least one audio window")
@@ -212,9 +242,11 @@ def train_from_config(cfg: dict, *, base_dir: Path = ROOT, verbose: bool = False
         "n_mels": int(audio_cfg.get("n_mels", 64)),
         "f_min": float(audio_cfg.get("f_min", 50.0)),
         "f_max": float(audio_cfg.get("f_max", 7500.0)),
+        "normalize": bool(audio_cfg.get("normalize", False)),
     }
     extractor = LogMelExtractor(**feature_config).to(device)
-    model = DroneAudioCNN().to(device)
+    model_config = {"freq_bins": int(train_cfg.get("freq_bins", 4))}
+    model = DroneAudioCNN(freq_bins=model_config["freq_bins"]).to(device)
 
     pos = sum(y for _, y in splits["train"])
     neg = len(splits["train"]) - pos
@@ -225,9 +257,10 @@ def train_from_config(cfg: dict, *, base_dir: Path = ROOT, verbose: bool = False
         lr=float(train_cfg.get("learning_rate", 1e-3)),
         weight_decay=float(train_cfg.get("weight_decay", 1e-4)),
     )
+    epochs = int(train_cfg.get("epochs", 25))
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(epochs, 1))
 
     threshold = float(train_cfg.get("threshold", 0.70))
-    epochs = int(train_cfg.get("epochs", 25))
     best_val_f1 = -1.0
     best_state = None
     best_val_metrics = None
@@ -264,6 +297,7 @@ def train_from_config(cfg: dict, *, base_dir: Path = ROOT, verbose: bool = False
             loss.backward()
             optimizer.step()
             train_losses.append(float(loss.item()))
+        scheduler.step()
         train_loss = float(np.mean(train_losses))
         val_loss, val_m, _, _ = evaluate(val_loader)
         history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "val_f1": val_m["f1"]})
@@ -282,7 +316,16 @@ def train_from_config(cfg: dict, *, base_dir: Path = ROOT, verbose: bool = False
     model.load_state_dict(best_state)
     _, _, val_y, val_p = evaluate(val_loader)
     val_threshold_sweep = [binary_metrics(val_y, val_p, thr) for thr in (0.50, 0.60, 0.70, 0.80, 0.85)]
-    eval_metrics = evaluate(eval_loader)[1] if eval_loader is not None else None
+    val_by_source = group_metrics(val_y, val_p, [m[0] for m in split_meta["val"]], threshold)
+    val_by_label = group_metrics(val_y, val_p, [m[1] for m in split_meta["val"]], threshold)
+
+    eval_metrics = None
+    eval_by_source = None
+    eval_by_label = None
+    if eval_loader is not None:
+        _, eval_metrics, eval_y, eval_p = evaluate(eval_loader)
+        eval_by_source = group_metrics(eval_y, eval_p, [m[0] for m in split_meta["eval"]], threshold)
+        eval_by_label = group_metrics(eval_y, eval_p, [m[1] for m in split_meta["eval"]], threshold)
 
     out_dir = Path(cfg.get("output_dir", "runs/audio_train"))
     if not out_dir.is_absolute():
@@ -303,14 +346,19 @@ def train_from_config(cfg: dict, *, base_dir: Path = ROOT, verbose: bool = False
         "feature_config": feature_config,
         "window_counts": {k: len(v) for k, v in splits.items()},
         "best_val": best_val_metrics,
+        "val_by_source": val_by_source,
+        "val_by_label": val_by_label,
         "val_threshold_sweep": val_threshold_sweep,
         "held_out_eval": eval_metrics,
+        "eval_by_source": eval_by_source,
+        "eval_by_label": eval_by_label,
         "model_output": str(model_out),
         "history": history,
     }
     torch.save({
         "model_state_dict": best_state,
         "feature_config": feature_config,
+        "model_config": model_config,
         "metadata": {
             "manifest": str(manifest_path),
             "val_metrics": best_val_metrics,
@@ -338,7 +386,11 @@ def main() -> int:
         report = train_from_config(cfg, verbose=not args.quiet)
         print(json.dumps({
             "best_val": report["best_val"],
+            "val_by_source": report["val_by_source"],
+            "val_by_label": report["val_by_label"],
             "held_out_eval": report["held_out_eval"],
+            "eval_by_source": report["eval_by_source"],
+            "eval_by_label": report["eval_by_label"],
             "val_threshold_sweep": [
                 {"thr": m["threshold"], "f1": round(m["f1"], 4), "P": round(m["precision"], 4), "R": round(m["recall"], 4)}
                 for m in report["val_threshold_sweep"]

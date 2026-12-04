@@ -26,27 +26,29 @@ Recording sessions / flight videos MUST NEVER be split frame-by-frame or
 window-by-window across `train`, `val`, and `eval`/`test`. Adjacent frames or
 overlapping audio windows in different splits cause severe data leakage.
 
-### 1.1 Audio datasets (`scan-audio-dir` → `audio`)
+### 1.1 Audio datasets (`build_open_audio_dataset.py` / `scan-audio-dir` → `audio`)
 
-Scan downloaded audio folders into `raw_metadata.csv`. Use `--max-per-class` to
-cap imbalanced datasets (e.g., DADS) while keeping whole sessions intact, and
-`--append` to combine multiple sources (e.g., DADS + Al-Emadi + own ReSpeaker):
+For the reproducible v1 open-dataset mix (deduplicated Al-Emadi original clips +
+Svanström outdoor drone/helicopter/background + source-grouped ESC-50 hard
+negatives, under `data/raw/audio/{al_emadi,svanstrom,esc50}`):
 
 ```bash
-python scripts/prepare_dataset.py scan-audio-dir \
-  --drone-dir data/raw/dads/drone \
-  --ambient-dir data/raw/dads/no_drone \
-  --output data/drone_audio/raw_metadata.csv \
-  --source DADS --license academic --max-per-class 3000
+python scripts/build_open_audio_dataset.py
+python scripts/prepare_dataset.py audio data/drone_audio/raw_metadata.csv \
+  --output data/drone_audio/splits/manifest.csv
+```
 
-# Later, append own ReSpeaker 6-ch raw recordings (use --channel 1 for mic 1):
+Or scan arbitrary folders into `raw_metadata.csv` (use `--append` when adding
+your own ReSpeaker 6-ch raw recordings with `--channel 1` for mic 1):
+
+```bash
 python scripts/prepare_dataset.py scan-audio-dir \
   --drone-dir data/raw/respeaker/drone \
   --hard-neg-dir data/raw/respeaker/servo_and_room \
   --output data/drone_audio/raw_metadata.csv \
   --source ReSpeaker_local --license internal --channel 1 --append
 
-# Build session-disjoint train/val/eval manifest:
+# Rebuild session-disjoint train/val/eval manifest:
 python scripts/prepare_dataset.py audio data/drone_audio/raw_metadata.csv \
   --output data/drone_audio/splits/manifest.csv
 ```

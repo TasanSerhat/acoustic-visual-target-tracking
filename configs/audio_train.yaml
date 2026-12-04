@@ -11,8 +11,9 @@ audio:
   n_fft: 512
   hop_length: 160
   n_mels: 64
-  f_min: 50.0
+  f_min: 120.0                      # Suppress sub-120 Hz wind buffeting & low structural rumble
   f_max: 7500.0
+  normalize: true                   # Per-window RMS + Log-Mel standardization for cross-mic gain invariance
 
 augmentation:
   # Train-only augmentation; never applied to validation or evaluation splits.
@@ -20,7 +21,9 @@ augmentation:
   time_shift_max_frac: 0.15
   gain_db_range: [-6.0, 6.0]
   gaussian_noise_snr_db: [5.0, 25.0]
-  noise_prob: 0.5
+  noise_prob: 0.4
+  bg_mix_prob: 0.5                  # Mix train drone windows with random train non-drone backgrounds
+  bg_mix_snr_db: [0.0, 20.0]
 
 training:
   seed: 42
