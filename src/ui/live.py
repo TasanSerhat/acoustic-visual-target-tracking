@@ -14,7 +14,7 @@ from collections import deque
 
 import cv2
 
-from .display import ensure_display
+from .display import ensure_display, safe_destroy_window, window_visible
 from .replay import render_snapshot
 
 
@@ -67,7 +67,7 @@ class LiveWindow:
         )
         cv2.imshow(self.title, canvas)
         key = cv2.waitKey(1) & 0xFF
-        if key in (ord("q"), 27) or cv2.getWindowProperty(self.title, cv2.WND_PROP_VISIBLE) < 1:
+        if key in (ord("q"), 27) or not window_visible(self.title):
             return "quit"
         if key == ord(" "):
             return "toggle"
@@ -80,6 +80,6 @@ class LiveWindow:
     def close(self) -> None:
         if self._opened:
             try:
-                cv2.destroyWindow(self.title)
+                safe_destroy_window(self.title)
             finally:
                 self._opened = False

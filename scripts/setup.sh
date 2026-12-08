@@ -16,7 +16,7 @@ if command -v apt-get >/dev/null 2>&1; then
   echo "Required apt packages (install with sudo if missing):"
   echo "  sudo apt-get update && sudo apt-get install -y \\"
   echo "    git python3.12 python3.12-venv python3-pip \\"
-  echo "    libportaudio2 libsndfile1 libgl1 libglib2.0-0 alsa-utils v4l-utils"
+  echo "    libportaudio2 libsndfile1 libgl1 libglib2.0-0 libsm6 libice6 alsa-utils v4l-utils"
 fi
 
 if [[ ! -d ".venv" ]]; then

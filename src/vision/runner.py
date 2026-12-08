@@ -12,7 +12,7 @@ from time import monotonic, perf_counter
 import cv2
 import numpy as np
 
-from src.ui.display import ensure_display
+from src.ui.display import ensure_display, safe_destroy_window, window_visible
 
 from .config import VisionConfig
 from .processor import FrameResult, VisionProcessor
@@ -181,7 +181,7 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
                             preview_wait_seconds += perf_counter() - waiting
                     else:
                         key = cv2.waitKey(1)
-                    if key & 0xFF in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                    if key & 0xFF in (ord("q"), 27) or not window_visible(WINDOW):
                         status = "user_stopped"
                         break
             if max_frames is not None and frames >= max_frames:
@@ -202,7 +202,7 @@ def run(*, source: Path, config: VisionConfig, device: str = "auto", output: Pat
         if records is not None:
             cleanup.append(records.close)
         if window_open:
-            cleanup.append(lambda: cv2.destroyWindow(WINDOW))
+            cleanup.append(lambda: safe_destroy_window(WINDOW))
         for close in cleanup:
             try:
                 close()
