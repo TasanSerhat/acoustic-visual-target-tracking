@@ -18,10 +18,14 @@ Run:
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sys
 import numpy as np
 import yaml
+
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+os.environ.setdefault("YOLO_OFFLINE", "true")
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:

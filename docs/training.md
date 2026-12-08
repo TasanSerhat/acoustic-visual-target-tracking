@@ -56,9 +56,19 @@ python scripts/prepare_dataset.py audio data/drone_audio/raw_metadata.csv \
 Non-16 kHz WAVs (such as 44.1 kHz or 48 kHz recordings) are automatically
 resampled to 16 kHz inside `scripts/train_audio.py`.
 
-### 1.2 Vision datasets (`import-yolo` / `import-coco` → `vision`)
+### 1.2 Vision datasets (`build_open_vision_dataset.py` / `import-yolo` / `import-coco` → `vision`)
 
-Import existing YOLO directories (optionally remapping multi-class IDs to single
+For the reproducible v1 open-dataset mix (Svanström `Video_V` outdoor drones +
+bird/airplane/helicopter hard negatives + `pathikg/drone-detection-dataset`
+Parquet shards):
+
+```bash
+python scripts/build_open_vision_dataset.py
+python scripts/prepare_dataset.py vision data/drone_vision/raw_metadata.csv \
+  --output data/drone_vision/yolo
+```
+
+Or import existing YOLO directories (optionally remapping multi-class IDs to single
 class `0 = drone`) or COCO JSON annotations (such as `DroneDetectionDataset`),
 and optionally `--append` hard negatives (birds, aircraft, kites, branches/sky):
 

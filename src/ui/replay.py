@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from src.control.config import finite
-from .display import ensure_display
+from .display import ensure_display, safe_destroy_window, window_visible
 
 
 def replay_ticks(directory: Path, trial_id: str | None = None):
@@ -231,7 +231,7 @@ def main() -> int:
             cv2.imshow(window, render())
             shown += 1
             key = cv2.waitKey(delay if playing else 50) & 0xFF
-            if (key in (ord("q"), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1
+            if (key in (ord("q"), 27) or not window_visible(window)
                     or (args.max_frames and shown >= args.max_frames)):
                 break
             if key == ord(" "):
@@ -252,7 +252,7 @@ def main() -> int:
         if ticks is not None:
             ticks.close()
         if opened:
-            cv2.destroyWindow(window)
+            safe_destroy_window(window)
 
 
 if __name__ == "__main__":
