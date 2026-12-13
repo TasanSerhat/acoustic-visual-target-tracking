@@ -165,7 +165,11 @@ class ProcessorTests(unittest.TestCase):
             expected = int(cv2.CAP_V4L2) if hasattr(cv2, "CAP_V4L2") else int(cv2.CAP_ANY)
             self.assertEqual(select_camera_backend(), expected)
         with patch("src.vision.camera.sys.platform", "win32"):
-            expected = int(cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW") else int(cv2.CAP_ANY)
+            expected = (
+                int(cv2.CAP_MSMF) if hasattr(cv2, "CAP_MSMF")
+                else int(cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW")
+                else int(cv2.CAP_ANY)
+            )
             self.assertEqual(select_camera_backend(), expected)
         with patch("src.vision.camera.sys.platform", "darwin"):
             self.assertEqual(select_camera_backend(), int(cv2.CAP_ANY))

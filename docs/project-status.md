@@ -25,7 +25,7 @@ This document is the live engineering handoff record so work can resume cleanly 
 2. **Skip `person` bring-up workflow:** `configs/system.yaml` defaults to `active_profile: drone.yaml` (`models/drone_student.pt`). `configs/person.yaml` stays untouched only for CI's download-free smoke test.
 3. **Move active hardware development from WSL2 Ubuntu to Native Windows 11 (Python 3.12):**
    - **Why not WSL2 + `usbipd-win`?** Forwarding 3 simultaneous latency-sensitive USB streams (A4Tech 1080p/30 MJPEG UVC + ReSpeaker 6-ch 16 kHz isochronous audio + CH343 1 Mbps serial) over USB-IP adds jitter/dropouts, breaks real-time GCC-PHAT timing, and complicates OpenCV GUI display.
-   - **Verification gate on Windows 11:** Verify A4Tech PK-925H 1080p/30 MJPEG (`CAP_DSHOW`) and Seeed ReSpeaker v2.0 6-channel independent raw capture (`sounddevice` WASAPI/WDM-KS, Windows Audio Enhancements disabled, `6_channels_firmware.bin`). `scripts/check_devices.py` explicitly verifies that raw channels 1–4 are not bit-identical cloned copies.
+   - **Verification gate on Windows 11:** Verify A4Tech PK-925H 1080p/30 MJPEG (`CAP_MSMF`) and Seeed ReSpeaker v2.0 6-channel independent raw capture (`sounddevice` WASAPI/WDM-KS, Windows Audio Enhancements disabled, `6_channels_firmware.bin`). `scripts/check_devices.py` explicitly verifies that raw channels 1–4 are not bit-identical cloned copies.
    - **Fallback:** Keep Linux/Ubuntu 24.04 compatibility and CI intact. Do **not** edit Technical Design v1.4.3 `.docx` until ReSpeaker 6-ch raw capture passes on Native Windows 11. Do **not** delete WSL2 Ubuntu — leave it as a passive archive holding `data/raw/` (~3 GB) and prior session logs.
 4. **Student-level simplicity:** No Docker, databases, cloud, web dashboards, microservices, or extra MCUs (ESP32/STM32/RPi).
 
@@ -85,22 +85,22 @@ Built with `scripts/build_open_vision_dataset.py` and trained via `scripts/train
 
 | Component | Status | Owner / Location | Notes |
 | --- | --- | --- | --- |
-| **A4Tech PK-925H Webcam** | Arrived & working | Serhat | Ready for Windows `check_devices.py --only camera`, live YOLO test & HFOV/VFOV calibration |
+| **A4Tech PK-925H Webcam** | Verified on Windows 11 | Serhat | Verified `1920x1080` high-FPS via `CAP_MSMF` (`CAP_DSHOW` fell back to 2–5 FPS `YUY2`); measured `HFOV=59.83°`, `VFOV=36.50°` (diagonal `67.1°`); live v1 `drone_student.pt` test on real drone achieved `92.9%` detection / `90.6%` lock (`15.4 ms` mean inference on RTX 4060) |
 | **Budget Test Micro-Drone** | Arrived (unstable flight) | Serhat | Drifts / crashes in free flight; needs trim/gyro calibration. Use safe tethered / mounted / hand-held proxy setup for calibration & dataset recording to avoid breaking it |
 | **Seeed ReSpeaker Mic Array v2.0** | Arrived & working | Mehmet Akif | Must verify 6-channel raw firmware (`6_channels_firmware.bin`) & independent ch 1–4 on Windows WASAPI/WDM-KS |
 | **2× Waveshare ST3215 + Bus Servo Adapter (A)** | Not ordered yet | Pending | Order together with 12 V 5 A supply + physical cutoff switch + inline fuse + 3D pan-tilt bracket before mid-January |
-| **Calibration (`configs/calibration.yaml`)** | `calibrated: false` | Pending | All camera FOV, mic XY, signs/offsets, and servo zeros are still uncalibrated placeholders |
+| **Calibration (`configs/calibration.yaml`)** | `calibrated: false` (partial) | In progress | Camera `HFOV=59.83°` / `VFOV=36.50°` measured (2026-12-13); ReSpeaker mic XY/signs and ST3215 servo zeros still pending |
 
 ---
 
 ## 5. Short-, Mid-, and Long-Term Roadmap
 
-### Phase 1 — Native Windows 11 Bring-Up & Live Sensor Verification (NEXT)
-1. Clone repo on Native Windows 11 (`C:\projects\acoustic-visual-target-tracking`), checkout `feature/windows-hardware`, create `.venv` (Python 3.12 + CUDA PyTorch + `requirements.txt`), copy trained weights (`models/audio_cnn.pt` and `models/drone_student.pt`) from WSL2.
-2. Run `python scripts/project.py preflight` and `python scripts/project.py test` on Windows 11 to verify RTX 4060 CUDA + all unit tests.
-3. Plug in **A4Tech PK-925H**: run `python scripts/check_devices.py --only camera`, measure actual HFOV/VFOV (`scripts/calibrate_camera.py`), and test live detection on our real drone (tethered/stand) using `models/drone_student.pt`.
-4. With Mehmet Akif / **ReSpeaker Mic Array v2.0**: flash/verify `6_channels_firmware.bin`, disable Windows Audio Enhancements, run `python scripts/check_devices.py --only audio`, confirm 6-ch 16 kHz with 4 independent raw channels, measure mic XY geometry & real GCC-PHAT DOA azimuth accuracy, and test `scripts/test_audio_live.py` with the real drone sound.
-5. Once both camera & ReSpeaker pass on Native Windows 11: merge `feature/windows-hardware` into `develop` (and update Technical Design v1.4.3 runtime OS note).
+### Phase 1 — Native Windows 11 Bring-Up & Live Sensor Verification (IN PROGRESS)
+1. ~~Clone repo on Native Windows 11, checkout `feature/windows-hardware`, create `.venv` (Python 3.12 + CUDA PyTorch + `requirements.txt`), copy trained weights (`models/audio_cnn.pt` and `models/drone_student.pt`) from WSL2.~~ **DONE** (2026-12-13).
+2. ~~Run `python scripts/project.py preflight` and `python scripts/project.py test` on Windows 11 to verify RTX 4060 CUDA + all unit tests.~~ **DONE** (`122/122` PASS after disabling Windows Smart App Control).
+3. ~~Plug in **A4Tech PK-925H**: verify 1080p high-FPS capture (`CAP_MSMF`), measure actual HFOV/VFOV (`59.83° / 36.50°`), and test live detection on our real drone using `models/drone_student.pt`.~~ **DONE** (`92.9%` det / `90.6%` lock).
+4. **NEXT:** With Mehmet Akif / **ReSpeaker Mic Array v2.0**: flash/verify `6_channels_firmware.bin`, disable Windows Audio Enhancements, run `python scripts/check_devices.py --only audio`, confirm 6-ch 16 kHz with 4 independent raw channels, measure mic XY geometry & real GCC-PHAT DOA azimuth accuracy, and test `scripts/test_audio_live.py` with the real drone sound.
+5. Once ReSpeaker passes on Native Windows 11: merge `feature/windows-hardware` into `develop` (and update Technical Design v1.4.3 runtime OS note).
 
 ### Phase 2 — Own-Hardware Domain Fine-Tuning (v2 Models)
 1. Record short real-world sessions with A4Tech PK-925H + our real drone (multiple distances, backgrounds, indoor/outdoor lighting) and 15–20% hard-negative room/sky/background frames; fine-tune `YOLO11n` into **v2**.

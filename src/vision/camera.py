@@ -16,11 +16,19 @@ import numpy as np
 
 
 def select_camera_backend() -> int:
-    """Return the native OpenCV capture backend for the current OS."""
+    """Return the native OpenCV capture backend for the current OS.
+
+    On Windows, prefer Media Foundation (CAP_MSMF) over DirectShow (CAP_DSHOW):
+    hardware testing on A4Tech PK-925H showed DSHOW fell back to 1080p YUY2 (~5 FPS),
+    whereas MSMF negotiates 1080p high-FPS streaming (~24-30 FPS).
+    """
     if sys.platform.startswith("linux") and hasattr(cv2, "CAP_V4L2"):
         return int(cv2.CAP_V4L2)
-    if sys.platform == "win32" and hasattr(cv2, "CAP_DSHOW"):
-        return int(cv2.CAP_DSHOW)
+    if sys.platform == "win32":
+        if hasattr(cv2, "CAP_MSMF"):
+            return int(cv2.CAP_MSMF)
+        if hasattr(cv2, "CAP_DSHOW"):
+            return int(cv2.CAP_DSHOW)
     return int(cv2.CAP_ANY)
 
 

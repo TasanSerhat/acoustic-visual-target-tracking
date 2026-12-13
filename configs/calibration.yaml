@@ -6,7 +6,7 @@
 
 calibrated: false
 calibration_date: null
-notes: "Placeholder template only — replace with physical measurements before experiments."
+notes: "Partial calibration (2026-12-13): A4Tech PK-925H HFOV/VFOV measured (59.83 / 36.50 deg via A4 @ 0.891 m); audio mic XY/signs and ST3215 servo zeros still pending."
 
 audio:
   geometry_label: "UNMEASURED PLACEHOLDER 4-mic square (replace with real ReSpeaker capsule XY)"
@@ -25,9 +25,11 @@ audio:
   audio_offset_deg: 0.0
 
 camera:
-  # Manufacturer lists 70 deg without specifying H/V axis; measure true HFOV/VFOV in pilot.
-  hfov_deg: 70.0
-  vfov_deg: 43.0
+  # Measured 2026-12-13 on A4Tech PK-925H (1920x1080, A4 0.297x0.210 m @ 0.891 m).
+  # Implied diagonal FOV: 67.1 deg (matches manufacturer's ~70 deg diagonal spec);
+  # tan(HFOV/2)/tan(VFOV/2) = 1.745 vs 16/9 = 1.778 (1.8% agreement).
+  hfov_deg: 59.83
+  vfov_deg: 36.50
   camera_sign: 1
   camera_offset_deg: 0.0
   tilt_sign: 1
