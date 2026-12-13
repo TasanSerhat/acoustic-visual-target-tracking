@@ -127,6 +127,7 @@ python scripts/eval_vision.py --weights models/drone_student.pt --data configs/d
 
 ## Documentation Index
 
+- [Project Status & Roadmap](docs/project-status.md) — Live handoff state, verified v1 audio/vision metrics, dataset splits, hardware status, and Windows 11 transition checklist
 - [Research Design & 2209-A Methodology](docs/research-design.md) — RQ1 (Mode A vs B), RQ2 (knowledge distillation), statistical tests, claim boundaries
 - [Project Handbook](docs/handbook.md) — Daily commands, environment setup, freezing workflow, troubleshooting
 - [Audio Subsystem](docs/audio.md) — 4-mic GCC-PHAT, spatial aliasing, Log-Mel CNN classifier, window overlap matching

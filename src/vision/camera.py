@@ -7,11 +7,21 @@ and supported by the V4L2 driver on native Ubuntu 24.04.
 
 from collections import deque
 from dataclasses import dataclass
+import sys
 from threading import Event, Lock, Thread
 from time import monotonic
 
 import cv2
 import numpy as np
+
+
+def select_camera_backend() -> int:
+    """Return the native OpenCV capture backend for the current OS."""
+    if sys.platform.startswith("linux") and hasattr(cv2, "CAP_V4L2"):
+        return int(cv2.CAP_V4L2)
+    if sys.platform == "win32" and hasattr(cv2, "CAP_DSHOW"):
+        return int(cv2.CAP_DSHOW)
+    return int(cv2.CAP_ANY)
 
 
 @dataclass(frozen=True)
@@ -90,8 +100,12 @@ class UvcCamera:
     def start(self) -> None:
         if self._cap is not None:
             return
-        backend = cv2.CAP_V4L2 if hasattr(cv2, "CAP_V4L2") else cv2.CAP_ANY
-        cap = cv2.VideoCapture(self.device, backend)
+        dev = int(self.device) if isinstance(self.device, str) and self.device.isdigit() else self.device
+        backend = select_camera_backend()
+        cap = cv2.VideoCapture(dev, backend)
+        if not cap.isOpened() and backend != cv2.CAP_ANY:
+            cap.release()
+            cap = cv2.VideoCapture(dev, cv2.CAP_ANY)
         if not cap.isOpened():
             cap.release()
             raise OSError(f"Could not open UVC camera device: {self.device}")
