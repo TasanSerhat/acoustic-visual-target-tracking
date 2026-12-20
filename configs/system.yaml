@@ -1,16 +1,16 @@
 # Main local application configuration (Technical Design v1.4.3).
 # Run: python -m src.main --config configs/system.yaml
 # Edit audio_device_id, camera.device, servo.port and configs/calibration.yaml
-# on the reference Ubuntu 24.04 laptop before physical bring-up.
+# on the target runtime laptop (Windows 11 native Python 3.12 or Ubuntu 24.04) before bring-up.
 
-active_profile: person.yaml         # Switch to drone.yaml once drone models are trained
+active_profile: drone.yaml          # Active drone detector profile (models/drone_student.pt)
 calibration_file: calibration.yaml  # Measured mic XY, camera FOV, signs, offsets, servo zeros
 search_strategy: VISION_ONLY        # VISION_ONLY (Mode A) | AUDIO_GUIDED (Mode B)
 
 audio:
-  # Must be explicitly set to the ReSpeaker Mic Array v2.0 sounddevice index/name
-  # after verifying with `python scripts/check_devices.py`. Never use default/webcam mic.
-  audio_device_id: null
+  # Explicit ReSpeaker Mic Array v2.0 name (auto-resolves to 6-ch WASAPI/ALSA index
+  # so plugging/unplugging webcam never shifts it). Never use default/webcam mic.
+  audio_device_id: "ReSpeaker 4 Mic Array"
   total_channels: 6                 # ReSpeaker 6-ch raw firmware (ch0 ASR, ch1-4 raw, ch5 playback)
   sample_rate: 16000
   window_size: 1024                 # 64 ms initial GCC-PHAT window
@@ -27,20 +27,21 @@ audio:
   prob_smoothing_windows: 3
 
 camera:
-  # Prefer stable Linux path `/dev/v4l/by-id/...` for A4Tech PK-925H USB 2.0 UVC webcam.
+  # Windows: integer index (0, 1, ...); Linux: prefer `/dev/v4l/by-id/...` for A4Tech PK-925H.
   device: 0
   width: 1920
   height: 1080
   fps: 30.0
   fourcc: MJPG
-  # Leave null until V4L2 manual exposure/gain controls are verified with v4l2-ctl --list-ctrls.
+  # Leave null until manual exposure/gain controls are verified on the physical webcam.
   auto_exposure: null
   exposure: null
   gain: null
 
 servo:
   # Direct Laptop -> CH343 USB-serial -> Waveshare Bus Servo Adapter (A) -> 2x ST3215.
-  # No ESP32/STM32 intermediate controller.
+  # Windows: set to e.g. `COM3` after checking `python scripts/check_devices.py --only servos`.
+  # Linux:   set to `/dev/serial/by-id/usb-1a86_USB_Single_Serial-if00`.
   port: /dev/serial/by-id/usb-1a86_USB_Single_Serial-if00
   baudrate: 1000000
   pan_id: 1

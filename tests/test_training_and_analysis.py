@@ -13,7 +13,8 @@ import numpy as np
 import yaml
 
 from scripts.analyze_ab import analyze_trials, exact_mcnemar_test
-from scripts.calibrate_camera import compute_fov_deg
+from scripts.calibrate_camera import compute_fov_deg, compute_pixel_span
+from scripts.test_vision_live import draw_live_overlay, summarize_live_run
 from scripts.prepare_dataset import (
     import_coco_annotations,
     import_yolo_directory,
@@ -310,6 +311,42 @@ class DatasetAndTrainingTests(unittest.TestCase):
         # Half the frame width -> full scene 4 m at 1 m -> 2 * atan(2) ~= 126.87 deg
         wide = compute_fov_deg(object_size_m=2.0, distance_m=1.0, pixel_span=960, frame_span=1920)
         self.assertAlmostEqual(wide, 126.8698976, places=4)
+        self.assertAlmostEqual(compute_pixel_span((100, 200), (400, 600)), 500.0, places=6)
+        with self.assertRaises(ValueError):
+            compute_pixel_span((50, 50), (50, 50))
+
+    def test_live_vision_overlay_and_summary_helpers(self):
+        from src.vision.processor import FrameResult
+        from src.vision.target import Detection, TargetObservation
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        det = Detection(bbox=(860.0, 440.0, 1060.0, 640.0), confidence=0.88, class_id=0, track_id=1)
+        obs = TargetObservation(
+            frame_id=3, t_frame=1.0, t_result=1.01,
+            pan_at_frame_deg=0.0, tilt_at_frame_deg=0.0,
+            target_bearing_deg=0.0, target_elevation_deg=0.0,
+            target_id=1, bbox=det.bbox, confidence=0.88, valid=True,
+        )
+        res = FrameResult(frame_id=3, detections=(det,), target=obs, processing_ms=11.0, inference_ms=8.5)
+        canvas = draw_live_overlay(
+            frame, res,
+            device_label="0", compute_label="cuda:0",
+            capture_fps=30.0, inference_fps=85.0, frame_age_ms=12.4,
+            conf_threshold=0.35, label="drone", recording=True, status_flash="Saved",
+        )
+        self.assertEqual(canvas.shape, frame.shape)
+        self.assertEqual(int(frame.sum()), 0)  # Input frame must never be mutated
+        self.assertGreater(int(canvas.sum()), 0)
+
+        summary = summarize_live_run(
+            frames=10, elapsed_s=2.0, capture_fps=30.0, dropped_frames=1,
+            inference_ms_values=[8.0, 10.0, 12.0], frame_age_ms_values=[10.0, 15.0, 20.0],
+            detected_frames=8, locked_frames=6, snapshots=["a.jpg"], recordings=[],
+            device_label="0", frame_size=(1920, 1080),
+        )
+        self.assertEqual(summary["detection_rate_pct"], 80.0)
+        self.assertEqual(summary["lock_rate_pct"], 60.0)
+        self.assertAlmostEqual(summary["mean_inference_ms"], 10.0, places=2)
 
     def test_paired_ab_wilcoxon_bootstrap_and_mcnemar_analysis(self):
         run_dir = self.root / "ab_run"

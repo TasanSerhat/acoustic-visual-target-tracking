@@ -212,12 +212,15 @@ def main():
     p.add_argument("--ci-python", type=Path)
     args, extra = parser.parse_known_args()
     try:
-        selected = args.python or (Path(sys.executable) if sys.prefix != sys.base_prefix else ROOT / ".venv/bin/python")
+        default_venv = ROOT / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
+        selected = args.python or (Path(sys.executable) if sys.prefix != sys.base_prefix else default_venv)
         selected = selected.expanduser()
         selected = (selected if selected.is_absolute() else ROOT / selected).absolute()
         if not selected.is_file():
             raise FileNotFoundError(f"Python environment is missing: {selected}; see docs/handbook.md")
         if str(selected) != os.path.abspath(sys.executable):
+            if os.name == "nt":
+                return subprocess.run([str(selected), __file__, *sys.argv[1:]], cwd=ROOT).returncode
             os.execv(str(selected), [str(selected), __file__, *sys.argv[1:]])
         os.chdir(ROOT)
         sys.path.insert(0, str(ROOT))

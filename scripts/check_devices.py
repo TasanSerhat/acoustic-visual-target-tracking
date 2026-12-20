@@ -9,7 +9,7 @@ Checks:
   3) Waveshare Bus Servo Adapter (A) + 2x ST3215: opens USB-serial port and pings
      pan_id and tilt_id individually on the bus (never pings Adapter as an MCU).
 
-Run on native Ubuntu 24.04 with hardware attached:
+Run on native Windows 11 or Ubuntu 24.04 with hardware attached:
   python scripts/check_devices.py --config configs/system.yaml
 """
 
@@ -23,34 +23,44 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.audio.capture import resolve_audio_device_id
 from src.control.waveshare_servo import WavesharePanTilt
 from src.main import DEFAULT_SYSTEM_CONFIG, load_system_bundle
+from src.vision.camera import select_camera_backend
 
 
 def check_audio(bundle: dict) -> bool:
     print("\n=== 1. Audio (Seeed ReSpeaker Mic Array v2.0) ===")
     try:
+        import numpy as np
         import sounddevice as sd
     except ImportError as error:
         print(f"FAIL: sounddevice unavailable: {error}")
         return False
+    hostapis = sd.query_hostapis()
     devices = sd.query_devices()
     print("Available input devices:")
     for idx, dev in enumerate(devices):
         if dev["max_input_channels"] > 0:
-            print(f"  [{idx}] {dev['name']} (in={dev['max_input_channels']}, default_sr={dev['default_samplerate']})")
+            api_name = hostapis[dev["hostapi"]]["name"] if dev["hostapi"] < len(hostapis) else "unknown"
+            print(
+                f"  [{idx}] {dev['name']} | api={api_name} | "
+                f"in={dev['max_input_channels']}, default_sr={dev['default_samplerate']}"
+            )
     dev_id = bundle["audio_device_id"]
     if dev_id is None:
         print("FAIL: configs/system.yaml has audio.audio_device_id: null.")
-        print("      Select the ReSpeaker index explicitly; never use OS default or webcam mic.")
+        print("      Select the ReSpeaker index explicitly (on Windows prefer WASAPI/WDM-KS with in=6); never use default/webcam mic.")
         return False
     try:
-        info = sd.query_devices(dev_id, kind="input")
+        resolved_id = resolve_audio_device_id(dev_id, min_channels=bundle["audio_total_channels"])
+        info = sd.query_devices(resolved_id, kind="input")
     except Exception as error:
-        print(f"FAIL: audio_device_id={dev_id!r} cannot be queried as input: {error}")
+        print(f"FAIL: audio_device_id={dev_id!r} cannot be resolved as 6-ch input: {error}")
         return False
     name = str(info["name"])
-    print(f"Selected device: [{dev_id}] {name} (max_in={info['max_input_channels']})")
+    api_name = hostapis[info["hostapi"]]["name"] if info["hostapi"] < len(hostapis) else "unknown"
+    print(f"Selected device: [{resolved_id}] {name} | api={api_name} (max_in={info['max_input_channels']})")
     if "a4tech" in name.lower() or "webcam" in name.lower() or "pk-925" in name.lower():
         print("FAIL: Selected audio device appears to be the webcam microphone, not ReSpeaker!")
         return False
@@ -59,11 +69,24 @@ def check_audio(bundle: dict) -> bool:
         return False
     sr = bundle["audio"].sample_rate
     try:
-        with sd.InputStream(device=dev_id, channels=6, samplerate=sr, dtype="float32", blocksize=512) as stream:
-            block, overflow = stream.read(512)
+        with sd.InputStream(device=resolved_id, channels=6, samplerate=sr, dtype="float32", blocksize=1024) as stream:
+            block, overflow = stream.read(1024)
         rms = [float((block[:, ch] ** 2).mean() ** 0.5) for ch in range(6)]
+        raw_chs = list(bundle["audio"].channel_indices)
+        # Verify raw channels 1-4 are not identical cloned mono copies (common OS driver pitfall).
+        identical_pairs = []
+        for i in range(len(raw_chs)):
+            for j in range(i + 1, len(raw_chs)):
+                if np.allclose(block[:, raw_chs[i]], block[:, raw_chs[j]], atol=1e-6):
+                    identical_pairs.append((raw_chs[i], raw_chs[j]))
         print(f"PASS: 6ch @ {sr} Hz stream opened (overflow={overflow}); per-channel RMS={[round(v, 5) for v in rms]}")
-        print(f"      Configured raw mic channels: {bundle['audio'].channel_indices} (verify channel map physically)")
+        print(f"      Configured raw mic channels: {raw_chs} (verify channel map physically)")
+        if identical_pairs:
+            print(
+                f"FAIL: Raw microphone channels {identical_pairs} are bit-identical (OS driver may be cloning mono/stereo!). "
+                "Disable Windows Audio Enhancements / verify 6_channels_firmware.bin."
+            )
+            return False
         return True
     except Exception as error:
         print(f"FAIL: Could not read 6ch @ {sr} Hz from ReSpeaker: {error}")
@@ -78,6 +101,8 @@ def check_camera(bundle: dict) -> bool:
         print(f"/dev/v4l/by-id entries: {links or 'none'}")
     cam_cfg = bundle["camera"]
     dev = cam_cfg.get("device", 0)
+    if isinstance(dev, str) and dev.isdigit():
+        dev = int(dev)
     if shutil.which("v4l2-ctl") and isinstance(dev, str) and Path(dev).exists():
         for flag in ("--list-formats-ext", "--list-ctrls"):
             res = subprocess.run(["v4l2-ctl", "-d", dev, flag], capture_output=True, text=True)
@@ -85,9 +110,13 @@ def check_camera(bundle: dict) -> bool:
             print("\n".join(res.stdout.splitlines()[:25]))
     try:
         import cv2
-        cap = cv2.VideoCapture(dev, cv2.CAP_V4L2 if hasattr(cv2, "CAP_V4L2") else cv2.CAP_ANY)
+        backend = select_camera_backend()
+        cap = cv2.VideoCapture(dev, backend)
+        if not cap.isOpened() and backend != cv2.CAP_ANY:
+            cap.release()
+            cap = cv2.VideoCapture(dev, cv2.CAP_ANY)
         if not cap.isOpened():
-            print(f"FAIL: Could not open camera {dev!r}")
+            print(f"FAIL: Could not open camera {dev!r} (backend={backend})")
             return False
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*str(cam_cfg.get("fourcc", "MJPG"))))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(cam_cfg.get("width", 1920)))
@@ -114,6 +143,12 @@ def check_servos(bundle: dict) -> bool:
     if serial_by_id.is_dir():
         links = sorted(p.name for p in serial_by_id.iterdir())
         print(f"/dev/serial/by-id entries: {links or 'none'}")
+    try:
+        from serial.tools import list_ports
+        ports = [f"{p.device} ({p.description})" for p in list_ports.comports()]
+        print(f"Detected serial ports: {ports or 'none'}")
+    except ImportError:
+        pass
     servo_cfg = bundle["servo"]
     print(f"Port: {servo_cfg.port} @ {servo_cfg.baudrate} baud | pan_id={servo_cfg.pan_id}, tilt_id={servo_cfg.tilt_id}")
     print("Note: Adapter (A) is a CH343 USB-serial bridge; checking individual ST3215 servo IDs on the bus.")

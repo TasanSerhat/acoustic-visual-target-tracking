@@ -104,6 +104,13 @@ class ViewFreshnessAndMainConfigTests(unittest.TestCase):
         self.assertEqual(drone_bundle["vision"].target_class, "drone")
         self.assertEqual(drone_bundle["strategy"], SearchStrategy.AUDIO_GUIDED)
 
+    def test_main_sim_servos_dry_run_exits_zero(self):
+        from src.main import main as app_main
+
+        with patch("sys.argv", ["src.main", "--config", str(DEFAULT_SYSTEM_CONFIG), "--mode", "AUDIO_GUIDED", "--sim-servos", "--dry-run"]), \
+                patch("builtins.print"):
+            self.assertEqual(app_main(), 0)
+
 
 class CommandTests(unittest.TestCase):
     def test_forwarded_options_preserve_order(self):

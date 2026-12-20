@@ -67,7 +67,7 @@ class LiveWindow:
         )
         cv2.imshow(self.title, canvas)
         key = cv2.waitKey(1) & 0xFF
-        if key in (ord("q"), 27) or not window_visible(self.title):
+        if key in (ord("q"), ord("Q"), 27) or not window_visible(self.title):
             return "quit"
         if key == ord(" "):
             return "toggle"

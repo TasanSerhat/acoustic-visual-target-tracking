@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.train_audio import load_mono_wav, slice_windows
+from src.audio.capture import resolve_audio_device_id
 from src.audio.classifier import AudioClassifier
 
 
@@ -187,8 +188,8 @@ def main() -> int:
         return run_file_test(args.file, clf, channel=args.channel, hop_seconds=args.hop)
 
     mic_dev: int | str | None = args.device
-    if isinstance(mic_dev, str) and mic_dev.isdigit():
-        mic_dev = int(mic_dev)
+    if isinstance(mic_dev, str):
+        mic_dev = resolve_audio_device_id(mic_dev, min_channels=args.channels)
     return run_mic_test(clf, device=mic_dev, channels=args.channels, channel=args.channel, hop_seconds=args.hop)
 
 

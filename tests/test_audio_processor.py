@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from src.audio.capture import AudioBlock, AudioWindowBuffer, ReSpeakerCapture
+from src.audio.capture import AudioBlock, AudioWindowBuffer, ReSpeakerCapture, resolve_audio_device_id
 from src.audio.classifier import (
     AudioClassification,
     AudioClassifier,
@@ -279,6 +279,20 @@ class AcousticCueAndClassifierTests(unittest.TestCase):
     def test_audio_window_buffer_and_explicit_device_id_guard(self):
         with self.assertRaises(ValueError):
             ReSpeakerCapture(device_id=None)  # type: ignore[arg-type]
+        hostapis = [{"name": "MME"}, {"name": "Windows DirectSound"}, {"name": "Windows WASAPI"}]
+        fake_devs = [
+            {"name": "ReSpeaker 4 Mic Array (UAC1.0)", "hostapi": 0, "max_input_channels": 2},
+            {"name": "Mikrofon (A4tech FHD 1080P PC Camera)", "hostapi": 2, "max_input_channels": 6},
+            {"name": "ReSpeaker 4 Mic Array (UAC1.0)", "hostapi": 2, "max_input_channels": 6},
+        ]
+        self.assertEqual(
+            resolve_audio_device_id("ReSpeaker 4 Mic Array", min_channels=6, devices=fake_devs, hostapis=hostapis),
+            2,
+        )
+        with self.assertRaises(ValueError):
+            resolve_audio_device_id(None, devices=fake_devs, hostapis=hostapis)
+        with self.assertRaises(ValueError):
+            resolve_audio_device_id("A4tech", min_channels=6, devices=fake_devs, hostapis=hostapis)
         buf = AudioWindowBuffer(window_size=1024, hop_size=512, channels=6, sample_rate=16000)
         b1 = AudioBlock(np.zeros((512, 6), dtype=np.float32), 0.0, 512 / 16000)
         b2 = AudioBlock(np.zeros((512, 6), dtype=np.float32), 512 / 16000, 1024 / 16000)
@@ -287,6 +301,12 @@ class AcousticCueAndClassifierTests(unittest.TestCase):
         self.assertEqual(len(ready), 1)
         self.assertEqual(ready[0][0].shape, (1024, 6))
         self.assertAlmostEqual(ready[0][2], 1024 / 16000)
+        # Simulate Windows WASAPI burst callback delivering two blocks with the exact same monotonic tick.
+        b3 = AudioBlock(np.zeros((512, 6), dtype=np.float32), 512 / 16000, 1024 / 16000)
+        ready_burst = buf.push(b3)
+        self.assertEqual(len(ready_burst), 1)
+        self.assertGreater(ready_burst[0][2], ready[0][2])
+        self.assertLess(ready_burst[0][1], ready_burst[0][2])
 
     def test_circular_error_uses_shortest_distance(self):
         self.assertEqual(angular_error_deg(-179.0, 179.0), 2.0)

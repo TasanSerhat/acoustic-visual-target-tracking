@@ -7,9 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
-from src.vision.camera import LatestFrameSlot
+from src.vision.camera import LatestFrameSlot, select_camera_backend
 from src.vision.config import VisionConfig, load_config
 from src.vision.processor import VisionProcessor, select_device
 
@@ -158,6 +159,20 @@ class ProcessorTests(unittest.TestCase):
         self.assertEqual(latest.frame_id, 2)
         self.assertIsNone(slot.take_latest())
         self.assertGreater(slot.capture_fps, 20.0)
+
+    def test_select_camera_backend_per_platform(self) -> None:
+        with patch("src.vision.camera.sys.platform", "linux"):
+            expected = int(cv2.CAP_V4L2) if hasattr(cv2, "CAP_V4L2") else int(cv2.CAP_ANY)
+            self.assertEqual(select_camera_backend(), expected)
+        with patch("src.vision.camera.sys.platform", "win32"):
+            expected = (
+                int(cv2.CAP_MSMF) if hasattr(cv2, "CAP_MSMF")
+                else int(cv2.CAP_DSHOW) if hasattr(cv2, "CAP_DSHOW")
+                else int(cv2.CAP_ANY)
+            )
+            self.assertEqual(select_camera_backend(), expected)
+        with patch("src.vision.camera.sys.platform", "darwin"):
+            self.assertEqual(select_camera_backend(), int(cv2.CAP_ANY))
 
 
 if __name__ == "__main__":
