@@ -8,9 +8,9 @@ calibration_file: calibration.yaml  # Measured mic XY, camera FOV, signs, offset
 search_strategy: VISION_ONLY        # VISION_ONLY (Mode A) | AUDIO_GUIDED (Mode B)
 
 audio:
-  # Must be explicitly set to the ReSpeaker Mic Array v2.0 sounddevice index/name
-  # after verifying with `python scripts/check_devices.py`. Never use default/webcam mic.
-  audio_device_id: null
+  # Explicit ReSpeaker Mic Array v2.0 name (auto-resolves to 6-ch WASAPI/ALSA index
+  # so plugging/unplugging webcam never shifts it). Never use default/webcam mic.
+  audio_device_id: "ReSpeaker 4 Mic Array"
   total_channels: 6                 # ReSpeaker 6-ch raw firmware (ch0 ASR, ch1-4 raw, ch5 playback)
   sample_rate: 16000
   window_size: 1024                 # 64 ms initial GCC-PHAT window

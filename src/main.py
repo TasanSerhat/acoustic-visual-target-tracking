@@ -30,7 +30,7 @@ from src.audio.config import AudioConfig
 from src.audio.processor import AcousticCue, AudioProcessor
 from src.control.centering import MotionController
 from src.control.config import ControlConfig
-from src.control.pantilt import EncoderHistory
+from src.control.pantilt import EncoderHistory, SimulatedPanTilt
 from src.control.waveshare_servo import WavesharePanTilt, WaveshareServoConfig
 from src.integration.config import IntegrationConfig
 from src.integration.coordinator import Coordinator, State
@@ -151,8 +151,8 @@ def load_system_bundle(
     }
 
 
-def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> int:
-    """Execute the live single-machine application (requires physical hardware)."""
+def run_live(bundle: dict, *, device: str = "auto", headless: bool = False, sim_servos: bool = False) -> int:
+    """Execute the live single-machine application (requires physical hardware, or --sim-servos)."""
     if not bundle["calibrated"]:
         print("WARNING: configs/calibration.yaml has calibrated: false. Measure FOV, mic positions and servo zeros before experiments.", file=sys.stderr)
 
@@ -166,7 +166,15 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
     if strategy == SearchStrategy.AUDIO_GUIDED and bundle["audio_device_id"] is None:
         raise ValueError("Mode B (AUDIO_GUIDED) requires an explicit audio_device_id for ReSpeaker in configs/system.yaml")
 
-    servo = WavesharePanTilt(servo_cfg, control_cfg)
+    if sim_servos:
+        print("INFO: Running with --sim-servos (SimulatedPanTilt) — real camera + ReSpeaker active, no physical servos opened.", file=sys.stderr)
+        servo = SimulatedPanTilt(
+            control_cfg,
+            speed_deg_s=control_cfg.slew_speed,
+            watchdog_seconds=max(1.0, control_cfg.max_tick_gap * 3.0),
+        )
+    else:
+        servo = WavesharePanTilt(servo_cfg, control_cfg)
     camera_raw = bundle["camera"]
     camera = UvcCamera(
         device=camera_raw.get("device", 0),
@@ -200,17 +208,17 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
     latest_cue: dict[str, AcousticCue | None] = {"cue": None}
     motion_flag = {"moving": False}
     stop_workers = Event()
+    audio_reset_event = Event()
+    vision_reset_event = Event()
     recorder_holder: dict[str, SessionRecorder | None] = {"rec": None}
 
     def reset_vision() -> None:
-        vision_proc.reset()
+        vision_reset_event.set()
         with shared_lock:
             latest_obs["obs"] = None
 
     def reset_audio() -> None:
-        audio_proc.reset()
-        if audio_cls is not None:
-            audio_cls.reset()
+        audio_reset_event.set()
         with shared_lock:
             latest_cue["cue"] = None
 
@@ -228,6 +236,9 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
 
     def vision_worker() -> None:
         while not stop_workers.is_set():
+            if vision_reset_event.is_set():
+                vision_reset_event.clear()
+                vision_proc.reset()
             captured = camera.read_latest()
             if captured is None:
                 sleep(0.005)
@@ -285,14 +296,24 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
                 sample_rate=audio_cfg.sample_rate,
             )
             cls_samples = int(round(audio_cfg.classifier_window_seconds * audio_cfg.sample_rate))
+            # Match classifier hop to DOA window size (64 ms) so every DOA window always
+            # overlaps the latest classifier window cleanly in fuse_cue_with_classification().
             cls_buf = AudioWindowBuffer(
                 window_size=cls_samples,
-                hop_size=max(audio_cfg.hop_size, cls_samples // 4),
+                hop_size=min(audio_cfg.window_size, cls_samples),
                 channels=1,
                 sample_rate=audio_cfg.sample_rate,
             )
             last_cls = None
             while not stop_workers.is_set():
+                if audio_reset_event.is_set():
+                    audio_reset_event.clear()
+                    audio_proc.reset()
+                    if audio_cls is not None:
+                        audio_cls.reset()
+                    doa_buf.reset()
+                    cls_buf.reset()
+                    last_cls = None
                 block = audio_cap.read_block(timeout=0.05)
                 if block is None:
                     continue
@@ -318,7 +339,8 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
     trial_counter = 0
 
     try:
-        servo.open()
+        if hasattr(servo, "open"):
+            servo.open()
         ping_res = servo.ping()
         if not all(ping_res.values()):
             raise OSError(f"Servo ping failed: {ping_res}. Check 12V supply, switch, and ST3215 IDs.")
@@ -356,9 +378,10 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
                 rec.log_snapshot(snapshot)
 
             if window is not None:
+                mode_tag = "LIVE [SIM-SERVOS]" if sim_servos else "LIVE"
                 action = window.update(
                     snapshot,
-                    run_label=f"LIVE | {strategy} | {vision_cfg.target_class}",
+                    run_label=f"{mode_tag} | {strategy} | {vision_cfg.target_class}",
                     trial_id=f"live-{trial_counter:03d}",
                     frame=frame,
                     frame_id=frame_id,
@@ -387,6 +410,7 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
                                 "search_strategy": str(strategy),
                                 "profile": str(bundle["profile_path"]),
                                 "calibrated": bundle["calibrated"],
+                                "sim_servos": sim_servos,
                                 "vision": {**asdict(vision_cfg), "model": str(vision_cfg.model)},
                                 "audio": asdict(audio_cfg),
                                 "control": asdict(control_cfg),
@@ -406,9 +430,12 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
                             recorder_holder["rec"] = None
                         rec.close()
 
-            elapsed = monotonic() - tick_start
-            if elapsed < period:
-                sleep(period - elapsed)
+            target_next = tick_start + period
+            while True:
+                remaining = target_next - monotonic()
+                if remaining <= 0.0:
+                    break
+                sleep(min(remaining, 0.005))
     except KeyboardInterrupt:
         pass
     finally:
@@ -425,7 +452,8 @@ def run_live(bundle: dict, *, device: str = "auto", headless: bool = False) -> i
         camera.stop()
         if audio_cap is not None:
             audio_cap.stop()
-        servo.close()
+        if hasattr(servo, "close"):
+            servo.close()
     return 0
 
 
@@ -436,6 +464,7 @@ def main() -> int:
     parser.add_argument("--mode", choices=[m.value for m in SearchStrategy], help="Override Mode A/B strategy")
     parser.add_argument("--device", default="auto", help="YOLO inference device: auto, cpu, cuda, cuda:0")
     parser.add_argument("--headless", action="store_true", help="Disable OpenCV GUI window")
+    parser.add_argument("--sim-servos", action="store_true", help="Use SimulatedPanTilt for live camera + ReSpeaker integration tests without physical servos")
     parser.add_argument("--dry-run", action="store_true", help="Validate configs and paths without opening hardware")
     args = parser.parse_args()
     try:
@@ -443,13 +472,14 @@ def main() -> int:
         if args.dry_run:
             print(f"Configuration OK (v1.4.3) — no physical devices opened.")
             print(f"  Mode:           {bundle['strategy']}")
+            print(f"  Servos:         {'SIMULATED (--sim-servos)' if args.sim_servos else bundle['servo'].port}")
             print(f"  Vision profile: {bundle['profile_path']} (class={bundle['vision'].target_class}, imgsz={bundle['vision'].imgsz})")
             print(f"  Vision weights: {bundle['vision'].model} (exists={bundle['vision'].model.is_file()})")
             print(f"  Audio model:    {bundle['classifier_weights']} (exists={bool(bundle['classifier_weights'] and Path(bundle['classifier_weights']).is_file())})")
             print(f"  Audio aliasing: band={bundle['audio'].band_hz} Hz, aliasing_limit={bundle['audio'].aliasing_frequency_hz:.1f} Hz")
             print(f"  Calibrated:     {bundle['calibrated']}")
             return 0
-        return run_live(bundle, device=args.device, headless=args.headless)
+        return run_live(bundle, device=args.device, headless=args.headless, sim_servos=args.sim_servos)
     except (OSError, ValueError, RuntimeError, yaml.YAMLError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

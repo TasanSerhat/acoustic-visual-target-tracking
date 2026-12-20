@@ -42,6 +42,7 @@ class AudioWindowBuffer:
     def reset(self) -> None:
         self._buffer = np.zeros((0, self.channels), dtype=np.float32)
         self._last_end_t: float | None = None
+        self._last_emitted_t_end: float | None = None
 
     def push(self, block: AudioBlock) -> list[tuple[np.ndarray, float, float]]:
         """Append block and return all ready (window, t_start, t_end) tuples."""
@@ -54,10 +55,87 @@ class AudioWindowBuffer:
         while len(self._buffer) >= self.window_size:
             remaining_after = len(self._buffer) - self.window_size
             t_end = self._last_end_t - remaining_after / self.sample_rate
+            if self._last_emitted_t_end is not None and t_end <= self._last_emitted_t_end:
+                # Guard against OS audio callback bursts or coarse Windows monotonic ticks (~15.6 ms)
+                # that stamp consecutive blocks with identical/non-increasing timestamps.
+                t_end = self._last_emitted_t_end + 1e-4
             t_start = max(0.0, t_end - self.window_size / self.sample_rate)
+            if t_start >= t_end:
+                t_end = t_start + 1e-4
+            self._last_emitted_t_end = t_end
             ready.append((self._buffer[:self.window_size].copy(), t_start, t_end))
             self._buffer = self._buffer[self.hop_size:]
         return ready
+
+
+def resolve_audio_device_id(
+    device_id: int | str | None,
+    *,
+    min_channels: int = 6,
+    devices: list[dict] | None = None,
+    hostapis: list[dict] | None = None,
+) -> int:
+    """Resolve an explicit audio_device_id (int index or exact/substring name) to a sounddevice index.
+
+    Never falls back to OS default or webcam microphones. When given a string name
+    (e.g. 'ReSpeaker 4 Mic Array'), selects an input device matching the substring
+    with at least `min_channels` channels, preferring WASAPI / ALSA / WDM-KS over MME/DirectSound.
+    """
+    if device_id is None:
+        raise ValueError(
+            "audio_device_id must be explicitly set to the ReSpeaker device in configs/system.yaml; "
+            "default/camera microphone fallback is forbidden."
+        )
+    if devices is None or hostapis is None:
+        import sounddevice as sd
+        devices = list(sd.query_devices())
+        hostapis = list(sd.query_hostapis())
+
+    if isinstance(device_id, bool):
+        raise ValueError("audio_device_id must be an int index or non-empty device name string")
+    if isinstance(device_id, int):
+        if device_id < 0 or device_id >= len(devices):
+            raise ValueError(f"audio_device_id={device_id} out of range (0..{len(devices) - 1})")
+        return device_id
+
+    query = str(device_id).strip().lower()
+    if not query:
+        raise ValueError("audio_device_id string cannot be empty")
+    if query.isdigit():
+        return resolve_audio_device_id(int(query), min_channels=min_channels, devices=devices, hostapis=hostapis)
+
+    def _api_rank(dev: dict) -> int:
+        api_idx = dev.get("hostapi", -1)
+        api_name = str(hostapis[api_idx].get("name", "")).lower() if 0 <= api_idx < len(hostapis) else ""
+        if "wasapi" in api_name or "alsa" in api_name:
+            return 0
+        if "wdm-ks" in api_name or "core audio" in api_name:
+            return 1
+        return 2
+
+    matches: list[tuple[int, int, int]] = []
+    for idx, dev in enumerate(devices):
+        max_in = int(dev.get("max_input_channels", 0))
+        if max_in <= 0:
+            continue
+        name = str(dev.get("name", "")).lower()
+        if query in name:
+            if any(bad in name for bad in ("a4tech", "webcam", "pk-925")):
+                continue
+            ch_penalty = 0 if max_in >= min_channels else 1
+            matches.append((ch_penalty, _api_rank(dev), idx))
+
+    if not matches:
+        raise ValueError(f"No input audio device matching {device_id!r} was found")
+    matches.sort()
+    ch_penalty, _, best_idx = matches[0]
+    if ch_penalty != 0:
+        best_ch = devices[best_idx].get("max_input_channels", 0)
+        raise ValueError(
+            f"Matched input device [{best_idx}] {devices[best_idx]['name']!r}, "
+            f"but it only exposes {best_ch} input channels (required >= {min_channels})."
+        )
+    return best_idx
 
 
 class ReSpeakerCapture:
@@ -118,8 +196,9 @@ class ReSpeakerCapture:
 
         if self._stream is not None:
             return
+        resolved_id = resolve_audio_device_id(self.device_id, min_channels=self.channels)
         self._stream = sd.InputStream(
-            device=self.device_id,
+            device=resolved_id,
             channels=self.channels,
             samplerate=self.sample_rate,
             dtype="float32",

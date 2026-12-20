@@ -6,17 +6,18 @@
 
 calibrated: false
 calibration_date: null
-notes: "Partial calibration (2026-12-13): A4Tech PK-925H HFOV/VFOV measured (59.83 / 36.50 deg via A4 @ 0.891 m); audio mic XY/signs and ST3215 servo zeros still pending."
+notes: "Partial calibration (2026-12-20): A4Tech PK-925H HFOV/VFOV measured (59.83 / 36.50 deg) and ReSpeaker v2.0 physical ch1-ch4 tap-test layout verified (USB back / XMOS front); known-angle DOA offset check and ST3215 servo zeros still pending."
 
 audio:
-  geometry_label: "UNMEASURED PLACEHOLDER 4-mic square (replace with real ReSpeaker capsule XY)"
-  # Measured (x forward, y right) positions in metres for raw channels 1..4.
-  # Board diameter (70 mm) is NOT capsule spacing; measure physical capsule centers.
+  geometry_label: "ReSpeaker Mic Array v2.0 4-mic square (45.7 mm side; tap-test verified 2026-12-20, USB=back, XMOS=front)"
+  # Measured (x forward [toward XMOS], y right) positions in metres for raw channels 1..4:
+  #   ch1 = front-right (+x, +y), ch2 = front-left (+x, -y),
+  #   ch3 = back-left   (-x, -y), ch4 = back-right (-x, +y).
   positions_m:
-    - [0.023, 0.023]
-    - [-0.023, 0.023]
-    - [-0.023, -0.023]
-    - [0.023, -0.023]
+    - [0.02285, 0.02285]
+    - [0.02285, -0.02285]
+    - [-0.02285, -0.02285]
+    - [-0.02285, 0.02285]
   # ReSpeaker 6-channel raw firmware: ch0=ASR, ch1-4=raw mics, ch5=playback.
   channel_indices: [1, 2, 3, 4]
   classifier_channel: 1

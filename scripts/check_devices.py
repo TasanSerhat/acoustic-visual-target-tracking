@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.audio.capture import resolve_audio_device_id
 from src.control.waveshare_servo import WavesharePanTilt
 from src.main import DEFAULT_SYSTEM_CONFIG, load_system_bundle
 from src.vision.camera import select_camera_backend
@@ -52,12 +53,14 @@ def check_audio(bundle: dict) -> bool:
         print("      Select the ReSpeaker index explicitly (on Windows prefer WASAPI/WDM-KS with in=6); never use default/webcam mic.")
         return False
     try:
-        info = sd.query_devices(dev_id, kind="input")
+        resolved_id = resolve_audio_device_id(dev_id, min_channels=bundle["audio_total_channels"])
+        info = sd.query_devices(resolved_id, kind="input")
     except Exception as error:
-        print(f"FAIL: audio_device_id={dev_id!r} cannot be queried as input: {error}")
+        print(f"FAIL: audio_device_id={dev_id!r} cannot be resolved as 6-ch input: {error}")
         return False
     name = str(info["name"])
-    print(f"Selected device: [{dev_id}] {name} (max_in={info['max_input_channels']})")
+    api_name = hostapis[info["hostapi"]]["name"] if info["hostapi"] < len(hostapis) else "unknown"
+    print(f"Selected device: [{resolved_id}] {name} | api={api_name} (max_in={info['max_input_channels']})")
     if "a4tech" in name.lower() or "webcam" in name.lower() or "pk-925" in name.lower():
         print("FAIL: Selected audio device appears to be the webcam microphone, not ReSpeaker!")
         return False
@@ -66,7 +69,7 @@ def check_audio(bundle: dict) -> bool:
         return False
     sr = bundle["audio"].sample_rate
     try:
-        with sd.InputStream(device=dev_id, channels=6, samplerate=sr, dtype="float32", blocksize=1024) as stream:
+        with sd.InputStream(device=resolved_id, channels=6, samplerate=sr, dtype="float32", blocksize=1024) as stream:
             block, overflow = stream.read(1024)
         rms = [float((block[:, ch] ** 2).mean() ** 0.5) for ch in range(6)]
         raw_chs = list(bundle["audio"].channel_indices)
